@@ -128,6 +128,13 @@ name: AI review
 #     max-total-file-bytes  attachment budget, changed + imported files (131072)
 #   vars only (no input):
 #     AI_REVIEW_VERIFY_EFFORT  verifier effort (low)
+#     AI_REVIEW_DOCS_MODEL / _DOCS_EFFORT   low tier: docs-mode PRs
+#     AI_REVIEW_HIGH_MODEL / _HIGH_EFFORT   high tier: a PR path matches
+#     AI_REVIEW_HIGH_PATHS    comma/newline separated globs (* crosses /)
+#                             All five unset = one model for every PR.
+#                             Each tier falls back to model/effort above;
+#                             an explicit model/reasoning-effort INPUT
+#                             wins over the tier (see select_tier).
 #     AI_REVIEW_IMPORTS       true|false, default false — attach the
 #                             modules the changed files import
 #     AI_REVIEW_README        true|false, default TRUE — attach the
@@ -203,6 +210,21 @@ jobs:
           # here treats it as falsy and falls back to the default.
           REVIEW_EFFORT: ${{ inputs['reasoning-effort'] || vars.AI_REVIEW_EFFORT || 'high' }}
           VERIFY_EFFORT: ${{ vars.AI_REVIEW_VERIFY_EFFORT || 'low' }}
+          # Tiered model routing (opt-in; select_tier below owns it). Unset
+          # tier variables fall back to MODEL / REVIEW_EFFORT, so a caller
+          # that sets none of them gets exactly the single-model behaviour.
+          # The explicit inputs are kept apart from the variables because
+          # an input pinned in the caller workflow file wins over a tier.
+          DOCS_MODEL: ${{ vars.AI_REVIEW_DOCS_MODEL }}
+          DOCS_EFFORT: ${{ vars.AI_REVIEW_DOCS_EFFORT }}
+          HIGH_MODEL: ${{ vars.AI_REVIEW_HIGH_MODEL }}
+          HIGH_EFFORT: ${{ vars.AI_REVIEW_HIGH_EFFORT }}
+          HIGH_PATHS: ${{ vars.AI_REVIEW_HIGH_PATHS }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_EFFORT: ${{ inputs['reasoning-effort'] }}
+          # Event-time file count, used only to prove the files listing is
+          # complete before a high-path miss is trusted.
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           # en|ja for the finding prose. Structural markers, ids, severity
           # values and the ledger JSON stay in English either way — the
           # parsers below match on them. Anything other than "ja" is
@@ -321,6 +343,79 @@ jobs:
               DOCS_MODE=1
               echo "::notice::docs-mode PR (every changed path is *.md) — documentation is the review subject; source files the docs cite are attached as evidence"
             fi
+          fi
+
+          # ---------- Model tier ----------
+          # Three tiers chosen from facts the engine verified, never from
+          # anything the PR author writes (title, body, labels): a PR must
+          # not be able to pick a weaker reviewer for itself.
+          #   high   any PR path (filename or previous_filename) matches a
+          #          glob in AI_REVIEW_HIGH_PATHS. Upgrade-only, so a PR
+          #          cannot dodge it: it cannot hide a file it touches.
+          #   low    docs-mode (every path is *.md) and not high.
+          #   medium everything else — MODEL / REVIEW_EFFORT as before.
+          # Decided on the FULL PR file list, not the delta, so a later
+          # round that only touches *.md does not drop a high PR to low.
+          # Diff size never lowers the tier: a one-line auth bypass is small.
+          # When high paths are configured but the listing cannot be shown
+          # complete (API failure, the 3000-file ceiling, fewer entries
+          # than changed_files), a miss proves nothing, so the tier fails
+          # toward high — the same direction docs-mode fails (to stricter).
+          # Paths are read NUL-delimited from the JSON: a filename may
+          # contain a newline, which would split a newline-delimited list.
+          # Globs are bash [[ == ]] patterns: data, never eval-ed; * crosses
+          # /. The verifier keeps using $MODEL, so it follows the tier.
+          # Explicit inputs (model, reasoning-effort) win over the tier.
+          # Values are never echoed: caller-controlled text in a log that
+          # GitHub parses for workflow commands (same rule as
+          # feature_switch).
+          select_tier() {
+            local pat p listed nchanged tier_model="" tier_effort=""
+            local -a pats=()
+            TIER=medium
+            TIER_UNVERIFIED=0
+            while IFS= read -r pat; do
+              pat=${pat%$'\r'}
+              pat="${pat#"${pat%%[![:space:]]*}"}"
+              pat="${pat%"${pat##*[![:space:]]}"}"
+              if [ -n "$pat" ]; then pats+=("$pat"); fi
+            done < <(printf '%s\n' "${HIGH_PATHS:-}" | tr ',' '\n')
+            if [ "${#pats[@]}" -eq 0 ]; then
+              if [ -n "${HIGH_MODEL:-}${HIGH_EFFORT:-}" ]; then
+                echo "::notice::vars.AI_REVIEW_HIGH_MODEL/_EFFORT is set but vars.AI_REVIEW_HIGH_PATHS is empty — the high tier is never selected"
+              fi
+            else
+              listed=$(jq -r 'if type == "array" then length else empty end' "$1" 2>/dev/null || true)
+              case "$listed" in ''|*[!0-9]*) listed=-1 ;; esac
+              nchanged=${CHANGED_FILES:-}
+              case "$nchanged" in ''|*[!0-9]*) nchanged=-1 ;; esac
+              if [ "$listed" -le 0 ] || { [ "$nchanged" -ge 0 ] && [ "$listed" -lt "$nchanged" ]; } \
+                 || { [ "$nchanged" -lt 0 ] && [ "$listed" -ge 3000 ]; }; then
+                TIER=high
+                TIER_UNVERIFIED=1
+              else
+                while IFS= read -r -d '' p; do
+                  for pat in "${pats[@]}"; do
+                    # Unquoted on purpose: the pattern is a glob.
+                    # shellcheck disable=SC2053
+                    if [[ $p == $pat ]]; then TIER=high; break 2; fi
+                  done
+                done < <(jq -j '.[] | (.filename, (.previous_filename // empty)) | tostring + "\u0000"' "$1" 2>/dev/null || true)
+              fi
+            fi
+            if [ "$TIER" = medium ] && [ "${DOCS_MODE:-0}" = 1 ]; then TIER=low; fi
+            if [ "$TIER" = high ]; then
+              tier_model=${HIGH_MODEL:-}; tier_effort=${HIGH_EFFORT:-}
+            elif [ "$TIER" = low ]; then
+              tier_model=${DOCS_MODEL:-}; tier_effort=${DOCS_EFFORT:-}
+            fi
+            if [ -n "$tier_model" ] && [ -z "${INPUT_MODEL:-}" ]; then MODEL=$tier_model; fi
+            if [ -n "$tier_effort" ] && [ -z "${INPUT_EFFORT:-}" ]; then REVIEW_EFFORT=$tier_effort; fi
+            return 0
+          } # /select_tier
+          select_tier prfiles.json
+          if [ "$TIER_UNVERIFIED" = 1 ]; then
+            echo "::notice::PR file list could not be shown complete — using the high model tier"
           fi
 
           # ---------- Sticky comment + findings ledger ----------
@@ -1751,7 +1846,7 @@ jobs:
           [ "$import_dirs_failed" -eq 0 ] || echo "::warning::$import_dirs_failed directory listing(s) failed — imports under them were not resolved this round"
           [ "$fetch_failed" -eq 0 ] || echo "::warning::$fetch_failed file fetch(es) failed for a reason other than absence — those files are missing from this prompt"
           [ "$fetch_unusable" -eq 0 ] || echo "::notice::files skipped as unusable (symlink, submodule, or larger than 1 MiB): $fetch_unusable"
-          echo "::notice::ai-review context: docs_mode=${DOCS_MODE} delta_mode=${DELTA_MODE} diff=$(wc -c < fulldiff.txt | tr -d ' ')B delta=$(wc -c < delta.txt | tr -d ' ')B guidance=$(wc -c < guidance.txt | tr -d ' ')B review_override=$(wc -c < review_override.txt | tr -d ' ')B files=${files_n} (${files_total}B) imports=${imports_n} (${imports_total}B) readmes=${readme_n} (${readme_total}B) prior_review=${prior_n} (${prior_bytes}B)"
+          echo "::notice::ai-review context: docs_mode=${DOCS_MODE} delta_mode=${DELTA_MODE} diff=$(wc -c < fulldiff.txt | tr -d ' ')B delta=$(wc -c < delta.txt | tr -d ' ')B guidance=$(wc -c < guidance.txt | tr -d ' ')B review_override=$(wc -c < review_override.txt | tr -d ' ')B files=${files_n} (${files_total}B) imports=${imports_n} (${imports_total}B) readmes=${readme_n} (${readme_total}B) prior_review=${prior_n} (${prior_bytes}B) tier=${TIER} model=$(printf '%s' "$MODEL" | tr -cd 'A-Za-z0-9._-')"
 
           # ---------- Build the review prompt ----------
           # With no `shell:` key GitHub runs `bash -e {0}` — errexit, but NOT
