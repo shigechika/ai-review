@@ -336,7 +336,7 @@ deploymentが`reasoning_effort`をHTTP 400で拒否した場合、エンジン�
   大きさでランクを下げることはありません。
 - high用のパスを設定しているのにファイル一覧が完全だと確かめられない
   場合（APIの失敗、APIが返す件数を超えるファイル数）は、highランクに
-  します。
+  します。一覧が不完全なときは、lowランクも選びません。
 - verifierはそのランクのモデルを`AI_REVIEW_VERIFY_EFFORT`で使います。
 - 実行ログの`ai-review context:`行に`tier=`と`model=`を出します。
 

@@ -370,7 +370,7 @@ jobs:
           # GitHub parses for workflow commands (same rule as
           # feature_switch).
           select_tier() {
-            local pat p listed nchanged tier_model="" tier_effort=""
+            local pat p listed nchanged complete tier_model="" tier_effort=""
             local -a pats=()
             TIER=medium
             TIER_UNVERIFIED=0
@@ -380,30 +380,37 @@ jobs:
               pat="${pat%"${pat##*[![:space:]]}"}"
               if [ -n "$pat" ]; then pats+=("$pat"); fi
             done < <(printf '%s\n' "${HIGH_PATHS:-}" | tr ',' '\n')
+            # --paginate writes one JSON array per page, so the pages are
+            # slurped and summed; anything that is not all arrays is
+            # unreadable and proves nothing.
+            listed=$(jq -s 'if length > 0 and all(.[]; type == "array") then map(length) | add else empty end' "$1" 2>/dev/null || true)
+            case "$listed" in ''|*[!0-9]*) listed=-1 ;; esac
+            nchanged=${CHANGED_FILES:-}
+            case "$nchanged" in ''|*[!0-9]*) nchanged=-1 ;; esac
+            complete=1
+            if [ "$listed" -le 0 ] || { [ "$nchanged" -ge 0 ] && [ "$listed" -lt "$nchanged" ]; } \
+               || { [ "$nchanged" -lt 0 ] && [ "$listed" -ge 3000 ]; }; then
+              complete=0
+            fi
             if [ "${#pats[@]}" -eq 0 ]; then
               if [ -n "${HIGH_MODEL:-}${HIGH_EFFORT:-}" ]; then
                 echo "::notice::vars.AI_REVIEW_HIGH_MODEL/_EFFORT is set but vars.AI_REVIEW_HIGH_PATHS is empty — the high tier is never selected"
               fi
+            elif [ "$complete" = 0 ]; then
+              TIER=high
+              TIER_UNVERIFIED=1
             else
-              listed=$(jq -r 'if type == "array" then length else empty end' "$1" 2>/dev/null || true)
-              case "$listed" in ''|*[!0-9]*) listed=-1 ;; esac
-              nchanged=${CHANGED_FILES:-}
-              case "$nchanged" in ''|*[!0-9]*) nchanged=-1 ;; esac
-              if [ "$listed" -le 0 ] || { [ "$nchanged" -ge 0 ] && [ "$listed" -lt "$nchanged" ]; } \
-                 || { [ "$nchanged" -lt 0 ] && [ "$listed" -ge 3000 ]; }; then
-                TIER=high
-                TIER_UNVERIFIED=1
-              else
-                while IFS= read -r -d '' p; do
-                  for pat in "${pats[@]}"; do
-                    # Unquoted on purpose: the pattern is a glob.
-                    # shellcheck disable=SC2053
-                    if [[ $p == $pat ]]; then TIER=high; break 2; fi
-                  done
-                done < <(jq -j '.[] | (.filename, (.previous_filename // empty)) | tostring + "\u0000"' "$1" 2>/dev/null || true)
-              fi
+              while IFS= read -r -d '' p; do
+                for pat in "${pats[@]}"; do
+                  # Unquoted on purpose: the pattern is a glob.
+                  # shellcheck disable=SC2053
+                  if [[ $p == $pat ]]; then TIER=high; break 2; fi
+                done
+              done < <(jq -j '.[] | (.filename, (.previous_filename // empty)) | tostring + "\u0000"' "$1" 2>/dev/null || true)
             fi
-            if [ "$TIER" = medium ] && [ "${DOCS_MODE:-0}" = 1 ]; then TIER=low; fi
+            # Low is a DOWNGRADE, so it needs the same proof: an incomplete
+            # listing of only *.md files may be hiding a code file.
+            if [ "$TIER" = medium ] && [ "${DOCS_MODE:-0}" = 1 ] && [ "$complete" = 1 ]; then TIER=low; fi
             if [ "$TIER" = high ]; then
               tier_model=${HIGH_MODEL:-}; tier_effort=${HIGH_EFFORT:-}
             elif [ "$TIER" = low ]; then

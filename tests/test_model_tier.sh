@@ -57,6 +57,9 @@ files_json 'src/auth/old.py>src/misc/new.py' > /tmp/mt_rename.json
 files_json $'src/auth/a\nb.py' README.md > /tmp/mt_nl.json
 files_json 'docs/security/policy.md' > /tmp/mt_docs_high.json
 : > /tmp/mt_empty.json
+# --paginate output: one array per page, concatenated.
+{ files_json src/a.py src/b.py; files_json src/c.py src/auth/d.py; } > /tmp/mt_pages_hit.json
+{ files_json src/a.py src/b.py; files_json src/c.py; } > /tmp/mt_pages_miss.json
 
 export CHANGED_FILES=''
 TIERS='DOCS_MODEL=luna DOCS_EFFORT=medium HIGH_MODEL=sol HIGH_EFFORT=xhigh'
@@ -123,6 +126,20 @@ t "a complete listing is trusted"                    "tier=medium model=base-mod
 printf 'not json' > /tmp/mt_bad.json
 t "malformed JSON routes high"                       "tier=high model=sol effort=xhigh unv=1 rc=0" \
   "$(run "$TIERS" /tmp/mt_bad.json 'src/auth/*' | first5)"
+
+# ---- paginated listings (codex review) ----
+# A per-page length count yields "2\n2", fails the numeric check and
+# would send every PR over 100 files to high.
+t "a multi-page listing with no match stays medium"  "tier=medium model=base-model effort=high unv=0 rc=0" \
+  "$(run "$TIERS CHANGED_FILES=3" /tmp/mt_pages_miss.json 'src/auth/*' | first5)"
+t "a match on the second page routes high"           "tier=high model=sol effort=xhigh unv=0 rc=0" \
+  "$(run "$TIERS CHANGED_FILES=4" /tmp/mt_pages_hit.json 'src/auth/*' | first5)"
+
+# ---- low is a downgrade and needs the same proof (codex review) ----
+t "docs-mode on an incomplete listing stays medium"  "tier=medium model=base-model effort=high unv=0 rc=0" \
+  "$(run "DOCS_MODE=1 $TIERS CHANGED_FILES=5" /tmp/mt_docs.json | first5)"
+t "docs-mode on a complete listing goes low"         "tier=low model=luna effort=medium unv=0 rc=0" \
+  "$(run "DOCS_MODE=1 $TIERS CHANGED_FILES=2" /tmp/mt_docs.json | first5)"
 
 # ---- explicit inputs win over the tier ----
 t "input model pins the model, tier effort applies"  "tier=high model=base-model effort=xhigh unv=0 rc=0" \

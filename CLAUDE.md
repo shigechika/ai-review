@@ -137,7 +137,10 @@ set — see "pr-gate.yml invariants" below.
   never lower the tier for a small diff, and never decide it on the
   delta alone — each would let a PR choose a weaker reviewer for
   itself. When high paths are set and the file listing cannot be shown
-  complete, a miss proves nothing, so it fails toward high. All tier
+  complete, a miss proves nothing, so it fails toward high; low is a
+  downgrade and needs the same proof, so an incomplete listing never
+  selects it. `--paginate` emits one array per page — count with
+  `jq -s`, never per array. All tier
   variables unset must stay byte-for-byte the single-model behaviour,
   and an explicit `model`/`reasoning-effort` input wins over a tier.
   `tests/test_model_tier.sh` executes the extracted function; each of
