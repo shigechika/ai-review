@@ -185,9 +185,11 @@ t "...and never echoes the value"                    "yes" \
 # ---- wiring ----
 t "select_tier is called on the files listing"       "yes" \
   "$(grep -qxF 'select_tier prfiles.json' /tmp/mt_run.sh && echo yes || echo no)"
-# Must run after DOCS_MODE is known and before the request payload is built.
-t "called after docs-mode, before the payload"       "yes" \
-  "$(awk '/^ *DOCS_MODE=1$/ && !d {d=NR} /^select_tier prfiles.json$/ {s=NR} /jq -n --arg model "\$MODEL" --arg system "\$system"/ {p=NR} END {print (d && s > d && p > s) ? "yes" : "no"}' /tmp/mt_run.sh)"
+# Must run after DOCS_MODE is known AND after the diff fetch (neither the
+# listing nor the diff is pinned to a SHA; the live-head re-read must come
+# after both — ai-review R2F1), and before the request payload is built.
+t "called after docs-mode and the diff, before the payload" "yes" \
+  "$(awk '/^ *DOCS_MODE=1$/ && !d {d=NR} /^gh pr diff "\$PR" 2>/ && !f {f=NR} /^select_tier prfiles.json$/ {s=NR} /jq -n --arg model "\$MODEL" --arg system "\$system"/ {p=NR} END {print (d && f && s > d && s > f && p > s) ? "yes" : "no"}' /tmp/mt_run.sh)"
 # The live-head re-read happens before select_tier, and only when a tier
 # is configured (no extra API call for a caller with no tier variable).
 t "live head is re-read before select_tier"          "yes" \

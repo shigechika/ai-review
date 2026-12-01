@@ -366,6 +366,8 @@ jobs:
           # Globs are bash [[ == ]] patterns: data, never eval-ed; * crosses
           # /. The verifier keeps using $MODEL, so it follows the tier.
           # Explicit inputs (model, reasoning-effort) win over the tier.
+          # Defined here beside docs-mode; CALLED after every fetch (see
+          # "Model tier: select") so the routing covers the diff too.
           # Values are never echoed: caller-controlled text in a log that
           # GitHub parses for workflow commands (same rule as
           # feature_switch).
@@ -437,20 +439,6 @@ jobs:
             if [ -n "$tier_effort" ] && [ -z "${INPUT_EFFORT:-}" ]; then REVIEW_EFFORT=$tier_effort; fi
             return 0
           } # /select_tier
-          # The files listing is not pinned to a SHA. Re-read the live head
-          # AFTER it: if it moved since the event, the pages may mix two
-          # revisions (or this is a stale re-run), and select_tier treats
-          # the listing as incomplete. Only when a tier is configured, so a
-          # caller with none of the variables makes no extra call.
-          LISTING_HEAD_OK=1
-          if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then
-            live_head=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
-            if [ "$live_head" != "$HEAD_SHA" ]; then LISTING_HEAD_OK=0; fi
-          fi
-          select_tier prfiles.json
-          if [ "$TIER_UNVERIFIED" = 1 ]; then
-            echo "::notice::PR file list could not be shown complete — using the high model tier"
-          fi
 
           # ---------- Sticky comment + findings ledger ----------
           # Find OUR previous sticky comment. Author-filtered to
@@ -1880,6 +1868,27 @@ jobs:
           [ "$import_dirs_failed" -eq 0 ] || echo "::warning::$import_dirs_failed directory listing(s) failed — imports under them were not resolved this round"
           [ "$fetch_failed" -eq 0 ] || echo "::warning::$fetch_failed file fetch(es) failed for a reason other than absence — those files are missing from this prompt"
           [ "$fetch_unusable" -eq 0 ] || echo "::notice::files skipped as unusable (symlink, submodule, or larger than 1 MiB): $fetch_unusable"
+          # ---------- Model tier: select ----------
+          # Run here, after EVERY fetch, not next to docs-mode detection:
+          # neither the files listing nor `gh pr diff` is pinned to a SHA.
+          # Re-reading the live head after both proves they describe the
+          # event head; if it moved (a push mid-run, or a stale re-run) the
+          # pages may mix two revisions or the diff may be newer than the
+          # listing, and select_tier treats the listing as incomplete. A
+          # check made before the diff fetch would let a code push land in
+          # between and reach the docs model — and a caller without
+          # synchronize never gets a replacement run (ai-review R2F1).
+          # Only when a tier is configured, so a caller with none of the
+          # variables makes no extra call.
+          LISTING_HEAD_OK=1
+          if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then
+            live_head=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
+            if [ "$live_head" != "$HEAD_SHA" ]; then LISTING_HEAD_OK=0; fi
+          fi
+          select_tier prfiles.json
+          if [ "$TIER_UNVERIFIED" = 1 ]; then
+            echo "::notice::PR file list could not be shown complete — using the high model tier"
+          fi
           echo "::notice::ai-review context: docs_mode=${DOCS_MODE} delta_mode=${DELTA_MODE} diff=$(wc -c < fulldiff.txt | tr -d ' ')B delta=$(wc -c < delta.txt | tr -d ' ')B guidance=$(wc -c < guidance.txt | tr -d ' ')B review_override=$(wc -c < review_override.txt | tr -d ' ')B files=${files_n} (${files_total}B) imports=${imports_n} (${imports_total}B) readmes=${readme_n} (${readme_total}B) prior_review=${prior_n} (${prior_bytes}B) tier=${TIER} model=$(printf '%s' "$MODEL" | tr -c 'A-Za-z0-9._/@+-' '_')"
 
           # ---------- Build the review prompt ----------
