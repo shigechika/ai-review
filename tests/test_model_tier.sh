@@ -192,8 +192,11 @@ t "called after docs-mode and the diff, before the payload" "yes" \
   "$(awk '/^ *DOCS_MODE=1$/ && !d {d=NR} /^gh pr diff "\$PR" 2>/ && !f {f=NR} /^select_tier prfiles.json$/ {s=NR} /jq -n --arg model "\$MODEL" --arg system "\$system"/ {p=NR} END {print (d && f && s > d && s > f && p > s) ? "yes" : "no"}' /tmp/mt_run.sh)"
 # The live-head re-read happens before select_tier, and only when a tier
 # is configured (no extra API call for a caller with no tier variable).
-t "live head is re-read before select_tier"          "yes" \
-  "$(awk '/^LISTING_HEAD_OK=1$/ {h=NR} /gh api "repos\/\$GH_REPO\/pulls\/\$PR" --jq .\.head\.sha./ {g=NR} /^select_tier prfiles.json$/ {s=NR} END {print (h && g > h && s > g) ? "yes" : "no"}' /tmp/mt_run.sh)"
+# Order asserted in one chain: diff fetch, then the live-head lookup, then
+# select_tier. Checking each against select_tier alone let the lookup move
+# back before the diff with every assertion green (ai-review R3F2).
+t "diff fetch, then live head, then select_tier"     "yes" \
+  "$(awk '/^gh pr diff "\$PR" 2>/ && !f {f=NR} /^LISTING_HEAD_OK=1$/ {h=NR} /gh api "repos\/\$GH_REPO\/pulls\/\$PR" --jq .\.head\.sha./ {g=NR} /^select_tier prfiles.json$/ {s=NR} END {print (f && h > f && g > h && s > g) ? "yes" : "no"}' /tmp/mt_run.sh)"
 t "...only when a tier variable is set"              "yes" \
   "$(grep -qF 'if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then' /tmp/mt_run.sh && echo yes || echo no)"
 pairs=0
