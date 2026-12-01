@@ -60,6 +60,12 @@ files_json 'docs/security/policy.md' > /tmp/mt_docs_high.json
 # --paginate output: one array per page, concatenated.
 { files_json src/a.py src/b.py; files_json src/c.py src/auth/d.py; } > /tmp/mt_pages_hit.json
 { files_json src/a.py src/b.py; files_json src/c.py; } > /tmp/mt_pages_miss.json
+# 3000 entries: the API ceiling, cut off silently.
+jq -nc '[range(3000) | {filename: "src/f\(.).py"}]' > /tmp/mt_3000.json
+# One non-object entry: the path extractor would stop part-way.
+printf '[{"filename":"README.md"},42]' > /tmp/mt_badentry.json
+files_json $'notes.md\n' > /tmp/mt_trailnl.json
+printf '[]' > /tmp/mt_zero.json
 
 export CHANGED_FILES=''
 TIERS='DOCS_MODEL=luna DOCS_EFFORT=medium HIGH_MODEL=sol HIGH_EFFORT=xhigh'
@@ -70,7 +76,7 @@ TIERS='DOCS_MODEL=luna DOCS_EFFORT=medium HIGH_MODEL=sol HIGH_EFFORT=xhigh'
 # can carry spaces and commas. Subshell: nothing leaks between cases.
 run() {
   (
-    unset DOCS_MODE DOCS_MODEL DOCS_EFFORT HIGH_MODEL HIGH_EFFORT HIGH_PATHS INPUT_MODEL INPUT_EFFORT
+    unset DOCS_MODE DOCS_MODEL DOCS_EFFORT HIGH_MODEL HIGH_EFFORT HIGH_PATHS INPUT_MODEL INPUT_EFFORT LISTING_HEAD_OK
     set -f
     # shellcheck disable=SC2086
     if [ -n "$1" ]; then export $1; fi
@@ -141,6 +147,29 @@ t "docs-mode on an incomplete listing stays medium"  "tier=medium model=base-mod
 t "docs-mode on a complete listing goes low"         "tier=low model=luna effort=medium unv=0 rc=0" \
   "$(run "DOCS_MODE=1 $TIERS CHANGED_FILES=2" /tmp/mt_docs.json | first5)"
 
+# ---- completeness, second pass (/code-review + ai-review on PR #75) ----
+# changed_files comes from the event, the listing is live: a stale count
+# must not make a ceiling-truncated listing look complete.
+t "3000 entries are incomplete whatever the count"   "tier=high model=sol effort=xhigh unv=1 rc=0" \
+  "$(run "$TIERS CHANGED_FILES=2900" /tmp/mt_3000.json 'src/auth/*' | first5)"
+# The pages are not pinned to a SHA; the caller re-reads the live head.
+t "a moved head makes the listing incomplete"        "tier=high model=sol effort=xhigh unv=1 rc=0" \
+  "$(run "$TIERS LISTING_HEAD_OK=0" /tmp/mt_code.json 'src/auth/*' | first5)"
+t "...and blocks the low tier"                       "tier=medium model=base-model effort=high unv=0 rc=0" \
+  "$(run "DOCS_MODE=1 $TIERS LISTING_HEAD_OK=0" /tmp/mt_docs.json | first5)"
+t "a malformed entry routes high, not a miss"        "tier=high model=sol effort=xhigh unv=1 rc=0" \
+  "$(run "$TIERS CHANGED_FILES=2" /tmp/mt_badentry.json 'src/auth/*' | first5)"
+t "...and blocks the low tier"                       "tier=medium" \
+  "$(run "DOCS_MODE=1 $TIERS CHANGED_FILES=2" /tmp/mt_badentry.json | cut -d' ' -f1)"
+# DOCS_MODE comes through a command substitution that strips the
+# trailing newline; the low check must read the JSON string itself.
+t "a name ending in newline is not docs for routing" "tier=medium" \
+  "$(run "DOCS_MODE=1 $TIERS CHANGED_FILES=1" /tmp/mt_trailnl.json | cut -d' ' -f1)"
+t "zero files with an event count of zero is complete" "tier=medium model=base-model effort=high unv=0 rc=0" \
+  "$(run "$TIERS CHANGED_FILES=0" /tmp/mt_zero.json 'src/auth/*' | first5)"
+t "zero files with no event count is not"            "tier=high model=sol effort=xhigh unv=1 rc=0" \
+  "$(run "$TIERS" /tmp/mt_zero.json 'src/auth/*' | first5)"
+
 # ---- explicit inputs win over the tier ----
 t "input model pins the model, tier effort applies"  "tier=high model=base-model effort=xhigh unv=0 rc=0" \
   "$(run "$TIERS INPUT_MODEL=base-model" /tmp/mt_auth.json 'src/auth/*' | first5)"
@@ -159,6 +188,12 @@ t "select_tier is called on the files listing"       "yes" \
 # Must run after DOCS_MODE is known and before the request payload is built.
 t "called after docs-mode, before the payload"       "yes" \
   "$(awk '/^ *DOCS_MODE=1$/ && !d {d=NR} /^select_tier prfiles.json$/ {s=NR} /jq -n --arg model "\$MODEL" --arg system "\$system"/ {p=NR} END {print (d && s > d && p > s) ? "yes" : "no"}' /tmp/mt_run.sh)"
+# The live-head re-read happens before select_tier, and only when a tier
+# is configured (no extra API call for a caller with no tier variable).
+t "live head is re-read before select_tier"          "yes" \
+  "$(awk '/^LISTING_HEAD_OK=1$/ {h=NR} /gh api "repos\/\$GH_REPO\/pulls\/\$PR" --jq .\.head\.sha./ {g=NR} /^select_tier prfiles.json$/ {s=NR} END {print (h && g > h && s > g) ? "yes" : "no"}' /tmp/mt_run.sh)"
+t "...only when a tier variable is set"              "yes" \
+  "$(grep -qF 'if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then' /tmp/mt_run.sh && echo yes || echo no)"
 pairs=0
 for v in DOCS_MODEL DOCS_EFFORT HIGH_MODEL HIGH_EFFORT HIGH_PATHS; do
   grep -qF "          $v: \${{ vars.AI_REVIEW_$v }}" "$ENGINE" && pairs=$((pairs + 1))

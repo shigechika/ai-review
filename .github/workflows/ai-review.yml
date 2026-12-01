@@ -381,15 +381,27 @@ jobs:
               if [ -n "$pat" ]; then pats+=("$pat"); fi
             done < <(printf '%s\n' "${HIGH_PATHS:-}" | tr ',' '\n')
             # --paginate writes one JSON array per page, so the pages are
-            # slurped and summed; anything that is not all arrays is
-            # unreadable and proves nothing.
-            listed=$(jq -s 'if length > 0 and all(.[]; type == "array") then map(length) | add else empty end' "$1" 2>/dev/null || true)
+            # slurped and summed. Every entry must be an object with a
+            # string filename (and a string previous_filename if any):
+            # otherwise the path extractor below could stop part-way with
+            # its error discarded, and a cut-short stream reads as a miss.
+            listed=$(jq -s 'if length > 0 and all(.[]; type == "array" and all(.[]; type == "object" and (.filename | type) == "string" and ((.previous_filename // "") | type) == "string")) then map(length) | add else empty end' "$1" 2>/dev/null || true)
             case "$listed" in ''|*[!0-9]*) listed=-1 ;; esac
             nchanged=${CHANGED_FILES:-}
             case "$nchanged" in ''|*[!0-9]*) nchanged=-1 ;; esac
+            # Complete only if: readable; not at the 3000-entry API ceiling
+            # (the cut-off is silent, whatever the payload count says);
+            # at least the event-time changed_files; and the live head
+            # still equals the event head (LISTING_HEAD_OK, checked by
+            # the caller) — the pages are not pinned to a SHA, so a push
+            # between page requests can shift a path across the page
+            # boundary without changing the count. Zero entries is
+            # complete only when the event also says zero.
             complete=1
-            if [ "$listed" -le 0 ] || { [ "$nchanged" -ge 0 ] && [ "$listed" -lt "$nchanged" ]; } \
-               || { [ "$nchanged" -lt 0 ] && [ "$listed" -ge 3000 ]; }; then
+            if [ "$listed" -lt 0 ] || [ "$listed" -ge 3000 ] \
+               || { [ "$listed" -eq 0 ] && [ "$nchanged" -ne 0 ]; } \
+               || { [ "$nchanged" -ge 0 ] && [ "$listed" -lt "$nchanged" ]; } \
+               || [ "${LISTING_HEAD_OK:-1}" != 1 ]; then
               complete=0
             fi
             if [ "${#pats[@]}" -eq 0 ]; then
@@ -408,9 +420,14 @@ jobs:
                 done
               done < <(jq -j '.[] | (.filename, (.previous_filename // empty)) | tostring + "\u0000"' "$1" 2>/dev/null || true)
             fi
-            # Low is a DOWNGRADE, so it needs the same proof: an incomplete
-            # listing of only *.md files may be hiding a code file.
-            if [ "$TIER" = medium ] && [ "${DOCS_MODE:-0}" = 1 ] && [ "$complete" = 1 ]; then TIER=low; fi
+            # Low is a DOWNGRADE, so it needs the same proof: complete, and
+            # every path ends in .md judged on the JSON strings themselves.
+            # DOCS_MODE comes from a command substitution, which strips a
+            # trailing newline: a file named "notes.md<newline>" passes it.
+            if [ "$TIER" = medium ] && [ "${DOCS_MODE:-0}" = 1 ] && [ "$complete" = 1 ] \
+               && [ "$(jq -s '[.[][] | .filename, (.previous_filename // empty)] | length > 0 and all(.[]; endswith(".md"))' "$1" 2>/dev/null || true)" = true ]; then
+              TIER=low
+            fi
             if [ "$TIER" = high ]; then
               tier_model=${HIGH_MODEL:-}; tier_effort=${HIGH_EFFORT:-}
             elif [ "$TIER" = low ]; then
@@ -420,6 +437,16 @@ jobs:
             if [ -n "$tier_effort" ] && [ -z "${INPUT_EFFORT:-}" ]; then REVIEW_EFFORT=$tier_effort; fi
             return 0
           } # /select_tier
+          # The files listing is not pinned to a SHA. Re-read the live head
+          # AFTER it: if it moved since the event, the pages may mix two
+          # revisions (or this is a stale re-run), and select_tier treats
+          # the listing as incomplete. Only when a tier is configured, so a
+          # caller with none of the variables makes no extra call.
+          LISTING_HEAD_OK=1
+          if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then
+            live_head=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
+            if [ "$live_head" != "$HEAD_SHA" ]; then LISTING_HEAD_OK=0; fi
+          fi
           select_tier prfiles.json
           if [ "$TIER_UNVERIFIED" = 1 ]; then
             echo "::notice::PR file list could not be shown complete — using the high model tier"
@@ -1853,7 +1880,7 @@ jobs:
           [ "$import_dirs_failed" -eq 0 ] || echo "::warning::$import_dirs_failed directory listing(s) failed — imports under them were not resolved this round"
           [ "$fetch_failed" -eq 0 ] || echo "::warning::$fetch_failed file fetch(es) failed for a reason other than absence — those files are missing from this prompt"
           [ "$fetch_unusable" -eq 0 ] || echo "::notice::files skipped as unusable (symlink, submodule, or larger than 1 MiB): $fetch_unusable"
-          echo "::notice::ai-review context: docs_mode=${DOCS_MODE} delta_mode=${DELTA_MODE} diff=$(wc -c < fulldiff.txt | tr -d ' ')B delta=$(wc -c < delta.txt | tr -d ' ')B guidance=$(wc -c < guidance.txt | tr -d ' ')B review_override=$(wc -c < review_override.txt | tr -d ' ')B files=${files_n} (${files_total}B) imports=${imports_n} (${imports_total}B) readmes=${readme_n} (${readme_total}B) prior_review=${prior_n} (${prior_bytes}B) tier=${TIER} model=$(printf '%s' "$MODEL" | tr -cd 'A-Za-z0-9._-')"
+          echo "::notice::ai-review context: docs_mode=${DOCS_MODE} delta_mode=${DELTA_MODE} diff=$(wc -c < fulldiff.txt | tr -d ' ')B delta=$(wc -c < delta.txt | tr -d ' ')B guidance=$(wc -c < guidance.txt | tr -d ' ')B review_override=$(wc -c < review_override.txt | tr -d ' ')B files=${files_n} (${files_total}B) imports=${imports_n} (${imports_total}B) readmes=${readme_n} (${readme_total}B) prior_review=${prior_n} (${prior_bytes}B) tier=${TIER} model=$(printf '%s' "$MODEL" | tr -c 'A-Za-z0-9._/@+-' '_')"
 
           # ---------- Build the review prompt ----------
           # With no `shell:` key GitHub runs `bash -e {0}` — errexit, but NOT

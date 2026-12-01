@@ -319,7 +319,7 @@ cannot pick a weaker reviewer for itself.
 - The tier is decided on the whole PR file list, not on the new commits
   only, and diff size never lowers it.
 - When high paths are set but the file list cannot be shown complete
-  (API failure, more files than the API returns), the PR goes to the high
+  (API failure, more files than the API returns, a push during the run), the PR goes to the high
   tier. An incomplete list never selects the low tier either.
 - The verifier uses the tier's model, with `AI_REVIEW_VERIFY_EFFORT`.
 - The run log's `ai-review context:` line reports `tier=` and `model=`.
