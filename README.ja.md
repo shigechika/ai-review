@@ -161,6 +161,56 @@ PRが開かれるたびに（callerが`synchronize`を有効にしていれば�
    pushのたびではなくPRごとに1回だけレビューしたい場合は、`types`から
    `synchronize`を外してください。
 
+   **任意 — 必要なときの再レビュー。** 終わったジョブを再実行しても、新しい
+   コミットはレビューされません。GitHubは元のイベントをそのまま再生し、
+   その`head.sha`はPRを開いたときのheadなので、レビュー済みとしてスキップ
+   します（2ラウンド目以降でその後PRのheadが進んでいれば、再生された
+   古いイベントとしてスキップします）。もう1回レビューしたいとき（`synchronize`を外した状態で修正を
+   pushした後や、`AI_REVIEW_HIGH_PATHS`などの設定を変えた後）は、
+   `workflow_dispatch`も受け付けてPR番号を渡します。
+
+   ```yaml
+   name: AI review
+   on:
+     pull_request:
+       types: [opened, reopened, ready_for_review, synchronize]
+     workflow_dispatch:
+       inputs:
+         pr-number:
+           description: "Pull request number to review"
+           required: true
+         force:
+           description: "Review even if the current head was already reviewed"
+           type: boolean
+           default: false
+   permissions:
+     contents: read
+     pull-requests: write
+   concurrency:
+     group: ai-review-${{ github.event.pull_request.number || inputs.pr-number }}
+     cancel-in-progress: true
+   jobs:
+     review:
+       uses: shigechika/ai-review/.github/workflows/ai-review.yml@v1
+       with:
+         pr-number: ${{ inputs.pr-number }}
+         force: ${{ inputs.force || false }}
+       secrets:
+         AI_REVIEW_ENDPOINT: ${{ secrets.AI_REVIEW_ENDPOINT }}
+         AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
+   ```
+
+   手順2のファイルに、`workflow_dispatch`のブロック、`concurrency`の
+   group、`with:`の行を足したものです。`synchronize`を残すか外すかは上と
+   同じです。あとは`gh workflow run ai-review.yml -f
+   pr-number=123`で、そのPRの**今の**headをレビューします。前回のラウンド
+   以降の新しいコミットは、`synchronize`のときと同じくdeltaモードで見ます。
+   headが変わっていなければ、`-f force=true`を付けると全体をもう一度
+   レビューします。どちらの場合もledgerとラウンドの番号は引き継ぎます。
+   dispatchの経路でも同じスキップ（Draft、`release-please--*`、Dependabot）
+   を行い、同じリポジトリのPRだけをレビューします（セキュリティモデルを
+   参照）。
+
 レビュー機能自体はこれで完成です。Draft PR・`release-please--*`ブランチ・
 DependabotのPRは、エンジン側で自動的にスキップされます。
 
@@ -287,6 +337,8 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
 | — | `AI_REVIEW_README` | `true` | `false`にすると、コードのPRでREADMEをドキュメントの証拠として添付する処理を停止します（8を参照）。 |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true`にすると、Copilotの既存レビューをプロンプトに流し込みます（10を参照）。 |
 | `max-total-file-bytes` | — | `131072` | 添付するファイル全文の合計バイト数の上限。変更ファイルを先に、次にそれらがimportするモジュールを添付します。 |
+| `pr-number` | — | 空 | `workflow_dispatch`イベントでレビューするPR（必要なときの再レビュー）。イベント自体がPRを持つ場合（`pull_request`など）は無視します。PRを持たないそれ以外のイベントで指定すると、警告を出してスキップします。 |
+| `force` | — | `false` | dispatchした実行で、今のheadがレビュー済みでも、もう一度レビューします。それ以外のイベントでは無視します。 |
 
 呼び出されるワークフロー内の`vars.*`は**呼び出し元**リポジトリを基準に
 解決されるため、リポジトリごとの設定（例: `AI_REVIEW_LANG=ja`）にinputの
@@ -490,6 +542,13 @@ deploymentが`reasoning_effort`をHTTP 400で拒否した場合、エンジン�
   攻撃者が制御できるheadに対して、secretsを持った状態でジョブを実行して
   はならないためです。結果として、フォークからのPRにはsecretsが渡らず、
   レビューも行われません（これは意図した挙動です）。
+- **`workflow_dispatch`での再レビューは同じリポジトリのPRだけ。**
+  dispatchした実行はbaseリポジトリのsecretsを持ちます（dispatchできるのは
+  write権限を持つユーザーだけです）。エンジンはこの経路でフォークのhead
+  （削除されたフォークを含む）を断るので、`pull_request`がフォークに
+  渡さないものをdispatchの経路で渡すことはありません。同じリポジトリの
+  headなら、`pull_request`の実行と同じ信頼の区分です。`pr-number`は
+  正の整数だけを受け付けます。
 - **PRの内容をcheckoutしません。** diffと変更ファイルの内容はGitHub API
   経由で取得し、プロンプトを組み立てるためだけにワークフロー自身が名前を
   決めたプレーンテキストファイルへ書き出します。しかしPRのブランチが

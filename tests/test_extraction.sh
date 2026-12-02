@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 run=$(extract_run)
 t "extract_run non-empty"          "yes" "$([ -n "$run" ] && echo yes || echo no)"
-t "extract_run starts correctly"   "yes" "$(printf '%s\n' "$run" | head -1 | grep -qF 'if [ -z "$PR" ]; then' && echo yes || echo no)"
+t "extract_run starts correctly"   "yes" "$(printf '%s\n' "$run" | head -1 | grep -qF '# ---------- Dispatch path: resolve the PR from pr-number ----------' && echo yes || echo no)"
 t "extract_run has no blank gaps"  "yes" "$(printf '%s\n' "$run" | grep -q '^          #' && echo yes || echo no)"
 t "extract_run reaches the end"    "yes" "$(printf '%s\n' "$run" | tail -5 | grep -q 'post_inline_comments' && echo yes || echo no)"
 

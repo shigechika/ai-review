@@ -43,6 +43,31 @@ set — see "pr-gate.yml invariants" below.
   file on the runner's disk, and the workflow must never be wired to
   `pull_request_target`. (This is the one invariant `pr-gate.yml`
   deliberately violates — see below for why that is safe there.)
+  The one sanctioned addition is `workflow_dispatch` with `pr-number`
+  (issue #77, on-demand re-review). A dispatched run HAS the base
+  secrets, so `resolve_dispatch_pr` refuses a fork head, including a
+  deleted fork (`head.repo` null) — that refusal is what keeps the
+  dispatch path at parity with `pull_request`, which never gives a fork
+  secrets; do not relax it without a separate decision. The job-level
+  `if:` cannot see a dispatched PR, so the draft / release-please /
+  Dependabot skips are repeated in the resolver, and its notices name
+  only the validated number (title, branch and login are
+  PR-author-controlled). The event PR always wins over `pr-number`,
+  and `pr-number` is honoured on `workflow_dispatch` only — a schedule
+  or push job passing it must not start secret-bearing reviews.
+  Two consequences of on-demand rounds being routine now: every
+  non-dispatch round that HAS a ledger compares the event head with the
+  live head before the delta block and skips a stale event (a job
+  re-run, or a push during the run) — NOT only on a non-ahead compare,
+  because a head reset away from can still compare "ahead" — so the
+  ledger never moves back. Round 1 deliberately stays as shipped (no
+  ledger to move back, no extra call): a caller without synchronize or
+  dispatch would otherwise lose its only review to a push landing as
+  the run starts. A failed lookup warns and carries on; and a dispatched run re-reads head AND base right after
+  `gh pr diff` and stops if either changed (warning if the re-read
+  fails), since no `synchronize` run will replace it. `force` never takes the docs-only
+  skip, which would leave `last_sha` behind for every later dispatch.
+  `tests/test_dispatch.sh` executes the resolver with `gh` mocked.
 - **Model output is data.** Parse it from files; never `eval` it or echo it
   raw (it could emit `::workflow-command::` lines). Ledger content is
   model-influenced: keep the author filter, shape validation and
