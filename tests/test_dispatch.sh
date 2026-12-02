@@ -145,17 +145,36 @@ t "the delta guard is bypassed when forced"     "yes" \
 # leaves last_sha behind, so every later forced dispatch would skip too.
 t "force bypasses the docs-only skip"           "yes" \
   "$(grep -qF '[ "$DOCS_MODE" != "1" ] && [ "${FORCE:-false}" != true ]; then' /tmp/dp_run.sh && echo yes || echo no)"
-# Stale events are caught by the live head before the delta block, on
-# every non-dispatch round: an "ahead" compare can still be a replay
-# (ai-review R2F1 on PR #78), so the check cannot sit behind the status.
-t "the stale-event guard precedes the delta block" "yes" \
-  "$(awk '/has since moved on \(a replayed event/ && !r {r=NR} /^FORCE_SAME=0$/ && !f {f=NR} END {print (r && f > r) ? "yes" : "no"}' /tmp/dp_run.sh)"
-t "...is skipped on the dispatch path"          "yes" \
-  "$(awk '/^if \[ "\$DISPATCHED" != 1 \]; then$/ {d=NR} /has since moved on \(a replayed event/ && !r {r=NR} END {print (d && r == d + 3) ? "yes" : "no"}' /tmp/dp_run.sh)"
-t "...and acts only when the live head differs" "yes" \
-  "$(grep -qxF '  if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+# Stale-event guard, EXECUTED with gh mocked (advisor: by execution, not
+# by grep). Only rounds with a ledger: round 1 must stay exactly as
+# shipped, with no extra call, for callers without synchronize/dispatch.
+extract_between 'if [ -n "$LAST_SHA" ] && [ "$DISPATCHED" != 1 ]; then' 'fi # /stale guard' > /tmp/dp_stale.sh
+t "stale guard extracted"                       "yes" \
+  "$([ -s /tmp/dp_stale.sh ] && tail -1 /tmp/dp_stale.sh | grep -qF 'fi # /stale guard' && echo yes || echo no)"
+# sg <last> <dispatched> <live-or-FAIL> -> "exit=<0 skip|go> calls=<n> <log>"
+sg() {
+  (
+    LAST_SHA=$1 DISPATCHED=$2 MOCK=$3 HEAD_SHA=$SHA_H GH_REPO=o/r PR=12 COMMENT_ID=1
+    : > /tmp/dp_calls.txt
+    gh() { echo call >> /tmp/dp_calls.txt; if [ "$MOCK" = FAIL ]; then return 1; fi; printf '%s\n' "$MOCK"; }
+    _gc_stale_stickies() { :; }
+    out=$( (set -e; . /tmp/dp_stale.sh; echo GO) 2>&1 )
+    case "$out" in *GO) st=go ;; *) st=skip ;; esac
+    printf 'st=%s calls=%s %s' "$st" "$(wc -l < /tmp/dp_calls.txt | tr -d ' ')" "$(printf '%s' "$out" | tr '\n' ' ')"
+  )
+}
+t "round 1: no call, proceeds"                  "st=go calls=0" "$(sg '' 0 "$SHA_B" | cut -d' ' -f1,2)"
+t "same head: proceeds"                         "st=go calls=1" "$(sg "$SHA_B" 0 "$SHA_H" | cut -d' ' -f1,2)"
+t "moved head: skips"                           "st=skip calls=1" "$(sg "$SHA_B" 0 "$SHA_B" | cut -d' ' -f1,2)"
+t "failed lookup: proceeds"                     "st=go calls=1" "$(sg "$SHA_B" 0 FAIL | cut -d' ' -f1,2)"
+t "...with a warning"                           "yes" \
+  "$(case "$(sg "$SHA_B" 0 FAIL)" in *'::warning::could not re-read the pull request head'*) echo yes ;; *) echo no ;; esac)"
+t "dispatched: no call, proceeds"               "st=go calls=0" "$(sg "$SHA_B" 1 "$SHA_B" | cut -d' ' -f1,2)"
+t "the guard precedes the delta block"          "yes" \
+  "$(awk '/^fi # \/stale guard$/ && !r {r=NR} /^FORCE_SAME=0$/ && !f {f=NR} END {print (r && f > r) ? "yes" : "no"}' /tmp/dp_run.sh)"
 t "the old status-gated copy is gone"           "0" \
   "$(grep -c 'a replayed event (job re-run?)' /tmp/dp_run.sh)"
+
 # Dispatch path: head re-read right after the diff fetch.
 t "dispatched run re-reads the head after the diff" "yes" \
   "$(awk '/^gh pr diff "\$PR" 2>\/dev\/null \| head -c 100000 > fulldiff.txt/ {f=NR} f && /^if \[ "\$DISPATCHED" = 1 \]; then$/ && !g {g=NR} END {print (f && g > f && g < f + 12) ? "yes" : "no"}' /tmp/dp_run.sh)"

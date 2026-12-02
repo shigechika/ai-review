@@ -665,25 +665,30 @@ jobs:
           # docs-only skip behind it) is bypassed entirely rather than fed
           # an identical compare. The ledger and round counter carry on, so
           # findings stay continuous and dismissed ones stay dismissed.
-          # Stale event guard. The event head is not necessarily the PR head
-          # any more: a job re-run replays the original payload (routine now
-          # that dispatch makes later rounds common), and a push can land
-          # while this run starts. Reviewing such an event reads files at
-          # the old head against a diff fetched live, and records the old
-          # head in the ledger — which can move it BACK past a newer round.
-          # The compare status cannot tell (an old head reset away from can
-          # still compare "ahead"), so ask for the live head. Equal heads,
-          # including a real force-push back to an ancestor, carry on; a
-          # failed lookup carries on as before. The dispatch path skips it:
-          # its HEAD_SHA was read live moments ago.
-          if [ "$DISPATCHED" != 1 ]; then
+          # Stale event guard, for rounds that HAVE a ledger. The event head
+          # is not necessarily the PR head any more: a job re-run replays the
+          # original payload, which dispatch makes routine after later
+          # rounds. Reviewing such an event reads files at the old head
+          # against a diff fetched live and records the old head in the
+          # ledger, which can move it BACK past a newer round. The compare
+          # status cannot tell (a head reset away from can still compare
+          # "ahead"), so ask for the live head. Round 1 is left exactly as
+          # before (no ledger to move back, no extra call): a caller without
+          # synchronize or dispatch would otherwise lose its only review to
+          # a push landing as the run starts. Equal heads, including a real
+          # force-push back to an ancestor, carry on; a failed lookup warns
+          # and carries on. The dispatch path skips it: its HEAD_SHA was
+          # read live moments ago.
+          if [ -n "$LAST_SHA" ] && [ "$DISPATCHED" != 1 ]; then
             live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
-            if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then
+            if [ -z "$live_now" ]; then
+              echo "::warning::could not re-read the pull request head — continuing without checking that this event is current"
+            elif [ "$live_now" != "$HEAD_SHA" ]; then
               echo "::notice::this event is for head $HEAD_SHA but the pull request has since moved on (a replayed event, e.g. a job re-run, or a push during this run) — skipping; a synchronize run or a workflow_dispatch with pr-number reviews the current head"
               _gc_stale_stickies "$COMMENT_ID"
               exit 0
             fi
-          fi
+          fi # /stale guard
           FORCE_SAME=0
           if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "${FORCE:-false}" = true ]; then
             echo "::notice::force: head $HEAD_SHA was reviewed in round $prev_rounds — reviewing it again in full"

@@ -56,11 +56,14 @@ set — see "pr-gate.yml invariants" below.
   and `pr-number` is honoured on `workflow_dispatch` only — a schedule
   or push job passing it must not start secret-bearing reviews.
   Two consequences of on-demand rounds being routine now: every
-  non-dispatch round compares the event head with the live head before
-  the delta block and skips a stale event (a job re-run, or a push
-  during the run) — NOT only on a non-ahead compare, because a head
-  reset away from can still compare "ahead" — so the ledger never moves
-  back; and a dispatched run re-reads head AND base right after
+  non-dispatch round that HAS a ledger compares the event head with the
+  live head before the delta block and skips a stale event (a job
+  re-run, or a push during the run) — NOT only on a non-ahead compare,
+  because a head reset away from can still compare "ahead" — so the
+  ledger never moves back. Round 1 deliberately stays as shipped (no
+  ledger to move back, no extra call): a caller without synchronize or
+  dispatch would otherwise lose its only review to a push landing as
+  the run starts. A failed lookup warns and carries on; and a dispatched run re-reads head AND base right after
   `gh pr diff` and stops if either changed (warning if the re-read
   fails), since no `synchronize` run will replace it. `force` never takes the docs-only
   skip, which would leave `last_sha` behind for every later dispatch.
