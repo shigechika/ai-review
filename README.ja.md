@@ -282,7 +282,7 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
 | — | `AI_REVIEW_VERIFY_EFFORT` | `low` | verifier呼び出しの`reasoning_effort`（同じ`off`センチネルが使えます）。 |
 | — | `AI_REVIEW_DOCS_MODEL` / `AI_REVIEW_DOCS_EFFORT` | 未設定 | **low**ランク（docs-modeのPR）のモデルとeffort（「モデルのランク」を参照）。 |
 | — | `AI_REVIEW_HIGH_MODEL` / `AI_REVIEW_HIGH_EFFORT` | 未設定 | **high**ランク（`AI_REVIEW_HIGH_PATHS`に当たるPR）のモデルとeffort。 |
-| — | `AI_REVIEW_HIGH_PATHS` | 未設定 | カンマまたは改行区切りのシェルのglob（`*`は`/`にも一致）。例: `.github/workflows/*,src/auth/*` |
+| — | `AI_REVIEW_HIGH_PATHS` | 未設定 | カンマまたは改行区切りのシェルのglob（`*`は`/`にも一致、先頭の`**/`はリポジトリ直下にも一致）。例: `.github/workflows/*,src/auth/*,**/*.sql` |
 | — | `AI_REVIEW_IMPORTS` | `false` | `true`にすると、変更ファイルがimportするモジュールを添付します（7を参照）。 |
 | — | `AI_REVIEW_README` | `true` | `false`にすると、コードのPRでREADMEをドキュメントの証拠として添付する処理を停止します（8を参照）。 |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true`にすると、Copilotの既存レビューをプロンプトに流し込みます（10を参照）。 |

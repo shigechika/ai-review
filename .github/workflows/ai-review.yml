@@ -364,7 +364,8 @@ jobs:
           # Paths are read NUL-delimited from the JSON: a filename may
           # contain a newline, which would split a newline-delimited list.
           # Globs are bash [[ == ]] patterns: data, never eval-ed; * crosses
-          # /. The verifier keeps using $MODEL, so it follows the tier.
+          # /, and a leading **/ also matches at the repository root.
+          # The verifier keeps using $MODEL, so it follows the tier.
           # Explicit inputs (model, reasoning-effort) win over the tier.
           # Defined here beside docs-mode; CALLED after every fetch (see
           # "Model tier: select") so the routing covers the diff too.
@@ -419,6 +420,11 @@ jobs:
                   # Unquoted on purpose: the pattern is a glob.
                   # shellcheck disable=SC2053
                   if [[ $p == $pat ]]; then TIER=high; break 2; fi
+                  # A leading **/ means "at any depth" to people used to
+                  # Actions paths filters, but in bash it needs at least
+                  # one slash, so a root-level file would silently miss.
+                  # shellcheck disable=SC2053
+                  if [ "${pat#\*\*/}" != "$pat" ] && [[ $p == ${pat#\*\*/} ]]; then TIER=high; break 2; fi
                 done
               done < <(jq -j '.[] | (.filename, (.previous_filename // empty)) | tostring + "\u0000"' "$1" 2>/dev/null || true)
             fi
@@ -1883,8 +1889,10 @@ jobs:
           LISTING_HEAD_OK=1
           if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then
             live_head=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
-            if [ "$live_head" != "$HEAD_SHA" ]; then LISTING_HEAD_OK=0; fi
-          fi
+            # An empty live head is a failed lookup, not a match — even
+            # if HEAD_SHA were somehow empty too.
+            if [ -z "$live_head" ] || [ "$live_head" != "$HEAD_SHA" ]; then LISTING_HEAD_OK=0; fi
+          fi # /listing head
           select_tier prfiles.json
           if [ "$TIER_UNVERIFIED" = 1 ]; then
             echo "::notice::PR file list could not be shown complete — using the high model tier"

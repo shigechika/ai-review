@@ -42,8 +42,14 @@ tier() {
     REVIEW_EFFORT=high
     # shellcheck disable=SC1091
     . /tmp/mt_fn.sh
+    # errexit ON, as in the engine (bash -e): a statement that returns
+    # non-zero inside select_tier must kill this subshell here too, so the
+    # case prints nothing and fails loudly instead of reaching rc=0
+    # (Gemini review on PR #75).
+    set -e
     select_tier "$1" > /tmp/mt_log.txt 2>&1
     rc=$?
+    set +e
     printf 'tier=%s model=%s effort=%s unv=%s rc=%s %s' \
       "$TIER" "$MODEL" "$REVIEW_EFFORT" "$TIER_UNVERIFIED" "$rc" "$(tr '\n' ' ' < /tmp/mt_log.txt)"
   )
@@ -122,6 +128,15 @@ t "a filename with a newline is matched whole"       "tier=high" \
 t "high beats docs-mode"                             "tier=high model=sol effort=xhigh unv=0 rc=0" \
   "$(run "DOCS_MODE=1 $TIERS" /tmp/mt_docs_high.json 'docs/security/*' | first5)"
 
+files_json schema.sql > /tmp/mt_rootsql.json
+# Actions-style **/ must also match at the root (bash alone needs a slash).
+t "a leading **/ matches a root-level file"          "tier=high" \
+  "$(run "$TIERS" /tmp/mt_rootsql.json '**/*.sql' | cut -d' ' -f1)"
+t "...and still matches nested files"                "tier=high" \
+  "$(run "$TIERS" /tmp/mt_auth.json '**/auth/*' | cut -d' ' -f1)"
+t "...without widening a non-matching pattern"       "tier=medium" \
+  "$(run "$TIERS" /tmp/mt_rootsql.json '**/*.py' | cut -d' ' -f1)"
+
 # ---- fail toward high when a miss proves nothing ----
 t "API failure with high paths set routes high"      "tier=high model=sol effort=xhigh unv=1 rc=0" \
   "$(run "$TIERS" /tmp/mt_empty.json 'src/auth/*' | first5)"
@@ -189,7 +204,7 @@ t "select_tier is called on the files listing"       "yes" \
 # listing nor the diff is pinned to a SHA; the live-head re-read must come
 # after both — ai-review R2F1), and before the request payload is built.
 t "called after docs-mode and the diff, before the payload" "yes" \
-  "$(awk '/^ *DOCS_MODE=1$/ && !d {d=NR} /^gh pr diff "\$PR" 2>/ && !f {f=NR} /^select_tier prfiles.json$/ {s=NR} /jq -n --arg model "\$MODEL" --arg system "\$system"/ {p=NR} END {print (d && f && s > d && s > f && p > s) ? "yes" : "no"}' /tmp/mt_run.sh)"
+  "$(awk '/^ *DOCS_MODE=1$/ && !d {d=NR} /^gh pr diff "\$PR" 2>/ && !f {f=NR} /^select_tier prfiles.json$/ {s=NR} /jq -n --arg model "\$MODEL" --arg system "\$system"/ && !p {p=NR} END {print (d && f && s > d && s > f && p > s) ? "yes" : "no"}' /tmp/mt_run.sh)"
 # The live-head re-read happens before select_tier, and only when a tier
 # is configured (no extra API call for a caller with no tier variable).
 # Order asserted in one chain: diff fetch, then the live-head lookup, then
@@ -199,6 +214,37 @@ t "diff fetch, then live head, then select_tier"     "yes" \
   "$(awk '/^gh pr diff "\$PR" 2>/ && !f {f=NR} /^LISTING_HEAD_OK=1$/ {h=NR} /gh api "repos\/\$GH_REPO\/pulls\/\$PR" --jq .\.head\.sha./ {g=NR} /^select_tier prfiles.json$/ {s=NR} END {print (f && h > f && g > h && s > g) ? "yes" : "no"}' /tmp/mt_run.sh)"
 t "...only when a tier variable is set"              "yes" \
   "$(grep -qF 'if [ -n "${HIGH_PATHS:-}${DOCS_MODEL:-}${DOCS_EFFORT:-}" ]; then' /tmp/mt_run.sh && echo yes || echo no)"
+# The live-head comparison itself, EXECUTED with gh mocked: the ordering
+# checks above cannot see a flipped != or a misspelt variable here
+# (Gemini review on PR #75).
+extract_between 'LISTING_HEAD_OK=1' 'fi # /listing head' > /tmp/mt_head.sh
+t "live-head block extracted"                        "yes" \
+  "$([ -s /tmp/mt_head.sh ] && tail -1 /tmp/mt_head.sh | grep -qF 'fi # /listing head' && echo yes || echo no)"
+# head <tier-vars> <live-head-from-api> <event-head> -> "ok=<0|1> calls=<n>"
+head_ok() {
+  (
+    unset HIGH_PATHS DOCS_MODEL DOCS_EFFORT
+    set -f
+    # shellcheck disable=SC2086
+    if [ -n "$1" ]; then export $1; fi
+    set +f
+    MOCK_HEAD=$2 HEAD_SHA=$3 GH_REPO=o/r PR=1
+    : > /tmp/mt_ghcalls.txt
+    gh() { echo call >> /tmp/mt_ghcalls.txt; if [ -n "$MOCK_HEAD" ]; then printf '%s\n' "$MOCK_HEAD"; else return 1; fi; }
+    set -e
+    # shellcheck disable=SC1091
+    . /tmp/mt_head.sh
+    set +e
+    printf 'ok=%s calls=%s' "$LISTING_HEAD_OK" "$(wc -l < /tmp/mt_ghcalls.txt | tr -d ' ')"
+  )
+}
+t "same head: listing trusted"                       "ok=1 calls=1" "$(head_ok 'HIGH_PATHS=x' aaa aaa)"
+t "moved head: listing not trusted"                  "ok=0 calls=1" "$(head_ok 'HIGH_PATHS=x' bbb aaa)"
+t "failed lookup: listing not trusted"               "ok=0 calls=1" "$(head_ok 'HIGH_PATHS=x' '' aaa)"
+t "failed lookup with an empty event head too"       "ok=0 calls=1" "$(head_ok 'HIGH_PATHS=x' '' '')"
+t "docs model alone also triggers the check"         "ok=0 calls=1" "$(head_ok 'DOCS_MODEL=luna' bbb aaa)"
+t "no tier variable: no API call at all"             "ok=1 calls=0" "$(head_ok '' bbb aaa)"
+
 pairs=0
 for v in DOCS_MODEL DOCS_EFFORT HIGH_MODEL HIGH_EFFORT HIGH_PATHS; do
   grep -qF "          $v: \${{ vars.AI_REVIEW_$v }}" "$ENGINE" && pairs=$((pairs + 1))

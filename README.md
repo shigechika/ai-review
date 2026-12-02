@@ -268,7 +268,7 @@ Everything is optional. Each setting resolves as
 | — | `AI_REVIEW_VERIFY_EFFORT` | `low` | Verifier `reasoning_effort` (same `off` sentinel). |
 | — | `AI_REVIEW_DOCS_MODEL` / `AI_REVIEW_DOCS_EFFORT` | unset | Model and effort for the **low** tier: docs-mode PRs (see Model tiers). |
 | — | `AI_REVIEW_HIGH_MODEL` / `AI_REVIEW_HIGH_EFFORT` | unset | Model and effort for the **high** tier: PRs touching `AI_REVIEW_HIGH_PATHS`. |
-| — | `AI_REVIEW_HIGH_PATHS` | unset | Comma- or newline-separated shell globs (`*` also matches `/`), e.g. `.github/workflows/*,src/auth/*`. |
+| — | `AI_REVIEW_HIGH_PATHS` | unset | Comma- or newline-separated shell globs (`*` also matches `/`; a leading `**/` also matches at the root), e.g. `.github/workflows/*,src/auth/*,**/*.sql`. |
 | — | `AI_REVIEW_IMPORTS` | `false` | `true` attaches the modules the changed files import (see 7). |
 | — | `AI_REVIEW_README` | `true` | `false` stops attaching the READMEs as documentation evidence on code PRs (see 8). |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true` replays Copilot's existing review into the prompt (see 10). |
