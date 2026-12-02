@@ -665,6 +665,25 @@ jobs:
           # docs-only skip behind it) is bypassed entirely rather than fed
           # an identical compare. The ledger and round counter carry on, so
           # findings stay continuous and dismissed ones stay dismissed.
+          # Stale event guard. The event head is not necessarily the PR head
+          # any more: a job re-run replays the original payload (routine now
+          # that dispatch makes later rounds common), and a push can land
+          # while this run starts. Reviewing such an event reads files at
+          # the old head against a diff fetched live, and records the old
+          # head in the ledger — which can move it BACK past a newer round.
+          # The compare status cannot tell (an old head reset away from can
+          # still compare "ahead"), so ask for the live head. Equal heads,
+          # including a real force-push back to an ancestor, carry on; a
+          # failed lookup carries on as before. The dispatch path skips it:
+          # its HEAD_SHA was read live moments ago.
+          if [ "$DISPATCHED" != 1 ]; then
+            live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
+            if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then
+              echo "::notice::this event is for head $HEAD_SHA but the pull request has since moved on (a replayed event, e.g. a job re-run, or a push during this run) — skipping; a synchronize run or a workflow_dispatch with pr-number reviews the current head"
+              _gc_stale_stickies "$COMMENT_ID"
+              exit 0
+            fi
+          fi
           FORCE_SAME=0
           if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "${FORCE:-false}" = true ]; then
             echo "::notice::force: head $HEAD_SHA was reviewed in round $prev_rounds — reviewing it again in full"
@@ -711,20 +730,6 @@ jobs:
               # round) while the ledger records the rewritten head as
               # reviewed. Degrade to a full-diff round instead (found by
               # this workflow reviewing its own change, R1F2).
-              # A non-ahead compare is either a force-push (review in full,
-              # below) or a REPLAYED old event — a job re-run after a later
-              # round, which dispatch makes routine. Reviewing the replay
-              # would read files at the old head against the live diff and
-              # move the ledger back to the old head. The live head tells
-              # them apart; a failed lookup keeps the full-diff review.
-              if [ "$cstatus" != "ahead" ]; then
-                live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
-                if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then
-                  echo "::notice::this event is for head $HEAD_SHA but the pull request has since moved on — a replayed event (job re-run?), skipping; dispatch the caller workflow with pr-number to review the current head"
-                  _gc_stale_stickies "$COMMENT_ID"
-                  exit 0
-                fi
-              fi
               if [ "$cstatus" != "ahead" ]; then
                 echo "::notice::compare status '${cstatus:-unknown}' since $LAST_SHA is not strictly ahead (force-push rewrote history?) — degrading to a full-diff review"
               elif [ "$nfiles" -eq 0 ]; then
@@ -819,10 +824,16 @@ jobs:
           # revisions and the ledger would record the older one. Nothing is
           # synchronize-triggered to replace this run, so say so and stop
           # (ai-review R1F1 on PR #78).
+          # The base is re-checked too: retargeting the PR changes the diff
+          # without moving the head (ai-review R2F2 on PR #78).
           if [ "$DISPATCHED" = 1 ]; then
-            live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
-            if [ "$live_now" != "$HEAD_SHA" ]; then
-              echo "::notice::the pull request head moved (or could not be re-read) during this dispatched run — skipping; dispatch again to review the current head"
+            live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha + " " + .base.sha' 2>/dev/null || true)
+            if [ -z "$live_now" ]; then
+              echo "::warning::could not re-read pull request #$PR after fetching its diff — skipping this dispatched review; dispatch again"
+              exit 0
+            fi
+            if [ "$live_now" != "$HEAD_SHA $BASE_SHA" ]; then
+              echo "::notice::the pull request head or base changed during this dispatched run — skipping; dispatch again to review the current state"
               exit 0
             fi
           fi

@@ -158,8 +158,8 @@ can never block a PR.
    **Optional — on-demand re-review.** Re-running a finished job does
    *not* review new commits: GitHub replays the original event, whose
    `head.sha` is the head from when the PR was opened, so the run reports
-   it as already reviewed and skips (or, if a later round has reviewed a
-   newer head, as a replayed event). To ask for one more review (after
+   it as already reviewed and skips (or, if the pull request has moved on
+   since, as a replayed event). To ask for one more review (after
    pushing fixes with `synchronize` dropped, or after changing settings
    such as `AI_REVIEW_HIGH_PATHS`), also listen to `workflow_dispatch` and
    pass the PR number:

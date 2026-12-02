@@ -145,16 +145,25 @@ t "the delta guard is bypassed when forced"     "yes" \
 # leaves last_sha behind, so every later forced dispatch would skip too.
 t "force bypasses the docs-only skip"           "yes" \
   "$(grep -qF '[ "$DOCS_MODE" != "1" ] && [ "${FORCE:-false}" != true ]; then' /tmp/dp_run.sh && echo yes || echo no)"
-# A replayed old event (job re-run after a later round) is told apart
-# from a force-push by the live head, and skipped before the full-diff
-# degrade — otherwise the ledger moves back to the old head.
-t "a replayed event is skipped before the degrade" "yes" \
-  "$(awk '/this event is for head .* has since moved on/ && !r {r=NR} /is not strictly ahead \(force-push rewrote history\?\)/ && !d {d=NR} END {print (r && d > r) ? "yes" : "no"}' /tmp/dp_run.sh)"
-t "...only when the live head differs"          "yes" \
-  "$(grep -qxF '      if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+# Stale events are caught by the live head before the delta block, on
+# every non-dispatch round: an "ahead" compare can still be a replay
+# (ai-review R2F1 on PR #78), so the check cannot sit behind the status.
+t "the stale-event guard precedes the delta block" "yes" \
+  "$(awk '/has since moved on \(a replayed event/ && !r {r=NR} /^FORCE_SAME=0$/ && !f {f=NR} END {print (r && f > r) ? "yes" : "no"}' /tmp/dp_run.sh)"
+t "...is skipped on the dispatch path"          "yes" \
+  "$(awk '/^if \[ "\$DISPATCHED" != 1 \]; then$/ {d=NR} /has since moved on \(a replayed event/ && !r {r=NR} END {print (d && r == d + 3) ? "yes" : "no"}' /tmp/dp_run.sh)"
+t "...and acts only when the live head differs" "yes" \
+  "$(grep -qxF '  if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+t "the old status-gated copy is gone"           "0" \
+  "$(grep -c 'a replayed event (job re-run?)' /tmp/dp_run.sh)"
 # Dispatch path: head re-read right after the diff fetch.
 t "dispatched run re-reads the head after the diff" "yes" \
-  "$(awk '/^gh pr diff "\$PR" 2>\/dev\/null \| head -c 100000 > fulldiff.txt/ {f=NR} f && /^if \[ "\$DISPATCHED" = 1 \]; then$/ && !g {g=NR} END {print (f && g == f + 7) ? "yes" : "no"}' /tmp/dp_run.sh)"
+  "$(awk '/^gh pr diff "\$PR" 2>\/dev\/null \| head -c 100000 > fulldiff.txt/ {f=NR} f && /^if \[ "\$DISPATCHED" = 1 \]; then$/ && !g {g=NR} END {print (f && g > f && g < f + 12) ? "yes" : "no"}' /tmp/dp_run.sh)"
+# Head AND base, and a failed re-read is a warning (ai-review R2F2/F3).
+t "...comparing head and base"                  "yes" \
+  "$(grep -qF '[ "$live_now" != "$HEAD_SHA $BASE_SHA" ]' /tmp/dp_run.sh && grep -qF ".head.sha + \" \" + .base.sha" /tmp/dp_run.sh && echo yes || echo no)"
+t "...and warning when the re-read fails"       "yes" \
+  "$(grep -qF '::warning::could not re-read pull request #$PR after fetching its diff' /tmp/dp_run.sh && echo yes || echo no)"
 t "the skip notice says how to ask again"       "yes" \
   "$(grep -qF 'dispatch the caller workflow with pr-number, and force=true' /tmp/dp_run.sh && echo yes || echo no)"
 
