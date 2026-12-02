@@ -308,6 +308,10 @@ jobs:
           # job would replay the old event payload instead.
           PR_NUMBER_INPUT: ${{ inputs['pr-number'] }}
           FORCE: ${{ inputs.force }}
+          # pr-number is honoured on workflow_dispatch only: a manual,
+          # write-access request. A schedule or push job passing it would
+          # start secret-bearing reviews nobody asked for (codex).
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           # ---------- Dispatch path: resolve the PR from pr-number ----------
           # Used only when the event carries no pull_request (the caller
@@ -358,7 +362,9 @@ jobs:
               echo "::notice::pull request #$n has a fork head (or its fork was deleted) — the dispatch path reviews same-repository pull requests only"
               return 1
             fi
-            v=$(printf '%s' "$pj" | jq -r '(.head.ref // "") | startswith("release-please--")' 2>/dev/null || true)
+            # ascii_downcase: the job-level startsWith() in Actions is
+            # case-insensitive, jq startswith is not (codex).
+            v=$(printf '%s' "$pj" | jq -r '(.head.ref // "") | ascii_downcase | startswith("release-please--")' 2>/dev/null || true)
             if [ "$v" != false ]; then
               echo "::notice::pull request #$n is a release-please branch (or its branch is unreadable) — skipping AI review, as on pull_request events"
               return 1
@@ -381,6 +387,10 @@ jobs:
             return 0
           } # /resolve_dispatch_pr
           if [ -z "$PR" ] && [ -n "${PR_NUMBER_INPUT:-}" ]; then
+            if [ "${EVENT_NAME:-}" != workflow_dispatch ]; then
+              echo "::warning::pr-number is honoured on workflow_dispatch events only — skipping AI review"
+              exit 0
+            fi
             if ! resolve_dispatch_pr "$PR_NUMBER_INPUT"; then exit 0; fi
           fi
           if [ -z "$PR" ]; then

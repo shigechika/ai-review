@@ -52,7 +52,9 @@ set — see "pr-gate.yml invariants" below.
   `if:` cannot see a dispatched PR, so the draft / release-please /
   Dependabot skips are repeated in the resolver, and its notices name
   only the validated number (title, branch and login are
-  PR-author-controlled). The event PR always wins over `pr-number`.
+  PR-author-controlled). The event PR always wins over `pr-number`,
+  and `pr-number` is honoured on `workflow_dispatch` only — a schedule
+  or push job passing it must not start secret-bearing reviews.
   `tests/test_dispatch.sh` executes the resolver with `gh` mocked.
 - **Model output is data.** Parse it from files; never `eval` it or echo it
   raw (it could emit `::workflow-command::` lines). Ledger content is

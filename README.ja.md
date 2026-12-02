@@ -330,7 +330,7 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
 | — | `AI_REVIEW_README` | `true` | `false`にすると、コードのPRでREADMEをドキュメントの証拠として添付する処理を停止します（8を参照）。 |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true`にすると、Copilotの既存レビューをプロンプトに流し込みます（10を参照）。 |
 | `max-total-file-bytes` | — | `131072` | 添付するファイル全文の合計バイト数の上限。変更ファイルを先に、次にそれらがimportするモジュールを添付します。 |
-| `pr-number` | — | 空 | イベントが`pull_request`でないとき（`workflow_dispatch`での再レビュー）にレビューするPR。`pull_request`イベントでは無視します。 |
+| `pr-number` | — | 空 | `workflow_dispatch`イベントでレビューするPR（必要なときの再レビュー）。`pull_request`イベントでは無視し、それ以外のイベントで指定されていれば警告を出してスキップします。 |
 | `force` | — | `false` | 今のheadがレビュー済みでも、もう一度レビューします。 |
 
 呼び出されるワークフロー内の`vars.*`は**呼び出し元**リポジトリを基準に

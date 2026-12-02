@@ -316,7 +316,7 @@ Everything is optional. Each setting resolves as
 | — | `AI_REVIEW_README` | `true` | `false` stops attaching the READMEs as documentation evidence on code PRs (see 8). |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true` replays Copilot's existing review into the prompt (see 10). |
 | `max-total-file-bytes` | — | `131072` | Combined byte budget for attached file contents: changed files first, then the modules they import. |
-| `pr-number` | — | empty | PR to review when the event is not `pull_request` (on-demand re-review via `workflow_dispatch`). Ignored on `pull_request` events. |
+| `pr-number` | — | empty | PR to review on a `workflow_dispatch` event (on-demand re-review). Ignored on `pull_request` events; any other event with it set is skipped with a warning. |
 | `force` | — | `false` | Review again even if the current head was already reviewed. |
 
 Because a called workflow resolves `vars.*` against the **calling**

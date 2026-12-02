@@ -93,6 +93,9 @@ t "...and the refusal says why"                 "yes" \
   "$(case "$(res 12 "$(pr_json '.head.repo = null')")" in *'same-repository pull requests only'*) echo yes ;; *) echo no ;; esac)"
 t "a same-repo release-please branch skips"     "rc=1 pr=" \
   "$(res 12 "$(pr_json '.head.ref = "release-please--branches--main"')" | cut -d' ' -f1,2)"
+# The job-level startsWith() is case-insensitive; the resolver must match.
+t "release-please in another case also skips"   "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.head.ref = "Release-Please--main"')" | cut -d' ' -f1,2)"
 t "a Dependabot PR skips"                       "rc=1 pr=" \
   "$(res 12 "$(pr_json '.user.login = "dependabot[bot]"')" | cut -d' ' -f1,2)"
 t "an unreadable head SHA skips"                "rc=1 pr=" \
@@ -128,6 +131,11 @@ t "the skip notice says how to ask again"       "yes" \
 # ---- wiring ----
 t "the event PR wins: resolve only when PR is empty" "yes" \
   "$(grep -qxF 'if [ -z "$PR" ] && [ -n "${PR_NUMBER_INPUT:-}" ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+# A schedule or push job passing pr-number must not start a review.
+t "pr-number only on workflow_dispatch"         "yes" \
+  "$(awk '/^if \[ -z "\$PR" \] && \[ -n "\$\{PR_NUMBER_INPUT:-\}" \]; then$/ {g=1; next} g && /^  if \[ "\$\{EVENT_NAME:-\}" != workflow_dispatch \]; then$/ {e=NR} g && /^    exit 0$/ && e && !x {x=NR} g && /^  if ! resolve_dispatch_pr/ {r=NR; exit} END {print (e && x > e && r > x) ? "yes" : "no"}' /tmp/dp_run.sh)"
+t "...wired from github.event_name"             "yes" \
+  "$(grep -qF 'EVENT_NAME: ${{ github.event_name }}' "$ENGINE" && echo yes || echo no)"
 t "a refusal soft-fails (exit 0)"               "yes" \
   "$(grep -qxF '  if ! resolve_dispatch_pr "$PR_NUMBER_INPUT"; then exit 0; fi' /tmp/dp_run.sh && echo yes || echo no)"
 t "resolution precedes the empty-PR check"      "yes" \
