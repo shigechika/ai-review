@@ -234,7 +234,7 @@ itself — and check the `review` job's log:
   is present at the base revision. Missing entirely means you have none,
   which is normal.
 - `::notice::ai-review context: docs_mode=… delta_mode=… diff=…B …
-  review_override=…B … files=… imports=… readmes=… prior_review=…` — one
+  review_override=…B … files=… imports=… readmes=… prior_review=… tier=… model=…` — one
   line summarizing
   what was actually sent to the model. `diff=0B` or a missing line means
   the diff fetch failed.
@@ -266,6 +266,9 @@ Everything is optional. Each setting resolves as
 | `model` | `AI_REVIEW_MODEL` | `gpt-6.2-sol` | Deployment name sent to the endpoint. |
 | `reasoning-effort` | `AI_REVIEW_EFFORT` | `high` | Reviewer `reasoning_effort`. Sentinel `off` stops sending the parameter (an empty value does **not** work — it falls back to the default). |
 | — | `AI_REVIEW_VERIFY_EFFORT` | `low` | Verifier `reasoning_effort` (same `off` sentinel). |
+| — | `AI_REVIEW_DOCS_MODEL` / `AI_REVIEW_DOCS_EFFORT` | unset | Model and effort for the **low** tier: docs-mode PRs (see Model tiers). |
+| — | `AI_REVIEW_HIGH_MODEL` / `AI_REVIEW_HIGH_EFFORT` | unset | Model and effort for the **high** tier: PRs touching `AI_REVIEW_HIGH_PATHS`. |
+| — | `AI_REVIEW_HIGH_PATHS` | unset | Comma- or newline-separated shell globs (`*` also matches `/`; a leading `**/` also matches at the root), e.g. `.github/workflows/*,src/auth/*,**/*.sql`. |
 | — | `AI_REVIEW_IMPORTS` | `false` | `true` attaches the modules the changed files import (see 7). |
 | — | `AI_REVIEW_README` | `true` | `false` stops attaching the READMEs as documentation evidence on code PRs (see 8). |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true` replays Copilot's existing review into the prompt (see 10). |
@@ -296,6 +299,30 @@ it is bounded, and the evidence is written by the repository itself.
 
 If the deployment rejects `reasoning_effort` with HTTP 400, the engine
 retries once without the parameter and says so in the log.
+
+### Model tiers
+
+Optional, and off until you set the variables: with none of them set,
+every PR goes to `model` exactly as before. The tier is chosen from facts
+the engine verifies, never from the PR title, body or labels, so a PR
+cannot pick a weaker reviewer for itself.
+
+| Tier | When | Model / effort |
+|---|---|---|
+| high | Any changed path (including the old name of a rename) matches `AI_REVIEW_HIGH_PATHS` | `AI_REVIEW_HIGH_MODEL` / `AI_REVIEW_HIGH_EFFORT` |
+| low | Docs-mode (every changed path is `*.md`) and not high | `AI_REVIEW_DOCS_MODEL` / `AI_REVIEW_DOCS_EFFORT` |
+| medium | Everything else | `model` / `reasoning-effort` |
+
+- An unset tier variable falls back to `model` / `reasoning-effort`.
+- An explicit `model` or `reasoning-effort` **input** in the caller
+  workflow wins over the tier.
+- The tier is decided on the whole PR file list, not on the new commits
+  only, and diff size never lowers it.
+- When high paths are set but the file list cannot be shown complete
+  (API failure, more files than the API returns, a push during the run), the PR goes to the high
+  tier. An incomplete list never selects the low tier either.
+- The verifier uses the tier's model, with `AI_REVIEW_VERIFY_EFFORT`.
+- The run log's `ai-review context:` line reports `tier=` and `model=`.
 
 ## Writing a `REVIEW.md`
 

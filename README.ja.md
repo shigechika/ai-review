@@ -244,7 +244,7 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
   が存在する場合のみ表示されます。表示されない場合は単にファイルが
   存在しないだけなので、問題ありません。
 - `::notice::ai-review context: docs_mode=… delta_mode=… diff=…B …
-  review_override=…B … files=… imports=… readmes=… prior_review=…` —
+  review_override=…B … files=… imports=… readmes=… prior_review=… tier=… model=…` —
   実際にモデルへ送った内容を要約した行が1行出力されます。`diff=0B`に
   なっていたり、この行自体が出力されていない場合は、diffの取得に失敗して
   います。
@@ -280,6 +280,9 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
 | `model` | `AI_REVIEW_MODEL` | `gpt-6.2-sol` | エンドポイントに送信するdeployment名。 |
 | `reasoning-effort` | `AI_REVIEW_EFFORT` | `high` | レビュアー呼び出しの`reasoning_effort`。センチネル値`off`を指定するとパラメータ自体を送信しなくなります（空文字列はデフォルト値にフォールバックしてしまうため、offスイッチとしては機能**しません**）。 |
 | — | `AI_REVIEW_VERIFY_EFFORT` | `low` | verifier呼び出しの`reasoning_effort`（同じ`off`センチネルが使えます）。 |
+| — | `AI_REVIEW_DOCS_MODEL` / `AI_REVIEW_DOCS_EFFORT` | 未設定 | **low**ランク（docs-modeのPR）のモデルとeffort（「モデルのランク」を参照）。 |
+| — | `AI_REVIEW_HIGH_MODEL` / `AI_REVIEW_HIGH_EFFORT` | 未設定 | **high**ランク（`AI_REVIEW_HIGH_PATHS`に当たるPR）のモデルとeffort。 |
+| — | `AI_REVIEW_HIGH_PATHS` | 未設定 | カンマまたは改行区切りのシェルのglob（`*`は`/`にも一致、先頭の`**/`はリポジトリ直下にも一致）。例: `.github/workflows/*,src/auth/*,**/*.sql` |
 | — | `AI_REVIEW_IMPORTS` | `false` | `true`にすると、変更ファイルがimportするモジュールを添付します（7を参照）。 |
 | — | `AI_REVIEW_README` | `true` | `false`にすると、コードのPRでREADMEをドキュメントの証拠として添付する処理を停止します（8を参照）。 |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true`にすると、Copilotの既存レビューをプロンプトに流し込みます（10を参照）。 |
@@ -312,6 +315,30 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
 
 deploymentが`reasoning_effort`をHTTP 400で拒否した場合、エンジンはこの
 パラメータなしで1回だけ再試行し、その旨をログに出力します。
+
+### モデルのランク
+
+任意の機能で、変数を設定するまでは動きません。どれも設定しなければ、
+これまでどおりすべてのPRを`model`でレビューします。ランクはエンジンが
+確かめた事実だけで決め、PRのタイトル・本文・ラベルは使いません。PRが
+自分に弱いレビュアーを選べないようにするためです。
+
+| ランク | 条件 | モデル / effort |
+|---|---|---|
+| high | 変更パス（リネーム前の名前を含む）のどれかが`AI_REVIEW_HIGH_PATHS`に当たる | `AI_REVIEW_HIGH_MODEL` / `AI_REVIEW_HIGH_EFFORT` |
+| low | docs-mode（変更パスがすべて`*.md`）で、highでない | `AI_REVIEW_DOCS_MODEL` / `AI_REVIEW_DOCS_EFFORT` |
+| medium | それ以外 | `model` / `reasoning-effort` |
+
+- 未設定のランク変数は`model` / `reasoning-effort`にフォールバックします。
+- 呼び出し元ワークフローで`model`や`reasoning-effort`を**input**として
+  明示した場合は、ランクより優先します。
+- ランクは新しいコミット分だけでなくPR全体のファイル一覧で決め、diffの
+  大きさでランクを下げることはありません。
+- high用のパスを設定しているのにファイル一覧が完全だと確かめられない
+  場合（APIの失敗、APIが返す件数を超えるファイル数、実行中のpush）は、highランクに
+  します。一覧が不完全なときは、lowランクも選びません。
+- verifierはそのランクのモデルを`AI_REVIEW_VERIFY_EFFORT`で使います。
+- 実行ログの`ai-review context:`行に`tier=`と`model=`を出します。
 
 ## `REVIEW.md`の書き方
 

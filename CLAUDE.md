@@ -130,6 +130,24 @@ set — see "pr-gate.yml invariants" below.
   "next release" — issue #68, no earlier than 2026-12-06, because
   releases here can be under an hour apart and the workflow cannot
   enumerate its callers to see who still sets one.
+- **Model tiers** route only on facts the engine verified, and only
+  upward on paths. `select_tier` picks low (docs-mode), medium, or
+  high (a PR path, including a rename's old name, matches
+  `AI_REVIEW_HIGH_PATHS`). Never route on the PR title, body or labels,
+  never lower the tier for a small diff, and never decide it on the
+  delta alone — each would let a PR choose a weaker reviewer for
+  itself. When high paths are set and the file listing cannot be shown
+  complete, a miss proves nothing, so it fails toward high; low is a
+  downgrade and needs the same proof, so an incomplete listing never
+  selects it. `--paginate` emits one array per page — count with
+  `jq -s`, never per array. The pages are not pinned to a SHA, so the
+  live head is re-read after listing and a moved head means incomplete.
+  The low check reads `.md` from the JSON strings, not from `$prfiles`
+  (a command substitution strips a trailing newline). All tier
+  variables unset must stay byte-for-byte the single-model behaviour,
+  and an explicit `model`/`reasoning-effort` input wins over a tier.
+  `tests/test_model_tier.sh` executes the extracted function; each of
+  these rules was mutation-tested against it.
 - **Changing a shipped default under the moving `v1` tag was an
   exceptional same-day rollback, not a precedent.** Import following and
   prior-review replay were turned off within hours of shipping on, before
