@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.0](https://github.com/shigechika/ai-review/compare/v1.11.0...v1.12.0) (2026-12-02)
+
+
+### Features
+
+* route the review model by tier (docs / default / high paths) ([#75](https://github.com/shigechika/ai-review/issues/75)) ([88d2f0e](https://github.com/shigechika/ai-review/commit/88d2f0eba0fe20d17ca7e317f27cc86064fdca1b))
+
 ## [1.11.0](https://github.com/shigechika/ai-review/compare/v1.10.0...v1.11.0) (2026-11-18)
 
 
