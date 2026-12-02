@@ -164,14 +164,16 @@ PRが開かれるたびに（callerが`synchronize`を有効にしていれば�
    **任意 — 必要なときの再レビュー。** 終わったジョブを再実行しても、新しい
    コミットはレビューされません。GitHubは元のイベントをそのまま再生し、
    その`head.sha`はPRを開いたときのheadなので、レビュー済みとしてスキップ
-   します。もう1回レビューしたいとき（`synchronize`を外した状態で修正を
+   します（後のラウンドで新しいheadをレビュー済みなら、再生された古い
+   イベントとしてスキップします）。もう1回レビューしたいとき（`synchronize`を外した状態で修正を
    pushした後や、`AI_REVIEW_HIGH_PATHS`などの設定を変えた後）は、
    `workflow_dispatch`も受け付けてPR番号を渡します。
 
    ```yaml
+   name: AI review
    on:
      pull_request:
-       types: [opened, reopened, ready_for_review]
+       types: [opened, reopened, ready_for_review, synchronize]
      workflow_dispatch:
        inputs:
          pr-number:
@@ -181,6 +183,9 @@ PRが開かれるたびに（callerが`synchronize`を有効にしていれば�
            description: "Review even if the current head was already reviewed"
            type: boolean
            default: false
+   permissions:
+     contents: read
+     pull-requests: write
    concurrency:
      group: ai-review-${{ github.event.pull_request.number || inputs.pr-number }}
      cancel-in-progress: true
@@ -195,7 +200,9 @@ PRが開かれるたびに（callerが`synchronize`を有効にしていれば�
          AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
    ```
 
-   （`permissions:`は上と同じです。）あとは`gh workflow run ai-review.yml -f
+   手順2のファイルに、`workflow_dispatch`のブロック、`concurrency`の
+   group、`with:`の行を足したものです。`synchronize`を残すか外すかは上と
+   同じです。あとは`gh workflow run ai-review.yml -f
    pr-number=123`で、そのPRの**今の**headをレビューします。前回のラウンド
    以降の新しいコミットは、`synchronize`のときと同じくdeltaモードで見ます。
    headが変わっていなければ、`-f force=true`を付けると全体をもう一度
@@ -330,7 +337,7 @@ DependabotのPR・同一リポジトリの`release-please--*`ブランチは、�
 | — | `AI_REVIEW_README` | `true` | `false`にすると、コードのPRでREADMEをドキュメントの証拠として添付する処理を停止します（8を参照）。 |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true`にすると、Copilotの既存レビューをプロンプトに流し込みます（10を参照）。 |
 | `max-total-file-bytes` | — | `131072` | 添付するファイル全文の合計バイト数の上限。変更ファイルを先に、次にそれらがimportするモジュールを添付します。 |
-| `pr-number` | — | 空 | `workflow_dispatch`イベントでレビューするPR（必要なときの再レビュー）。`pull_request`イベントでは無視し、それ以外のイベントで指定されていれば警告を出してスキップします。 |
+| `pr-number` | — | 空 | `workflow_dispatch`イベントでレビューするPR（必要なときの再レビュー）。イベント自体がPRを持つ場合（`pull_request`など）は無視します。PRを持たないそれ以外のイベントで指定すると、警告を出してスキップします。 |
 | `force` | — | `false` | 今のheadがレビュー済みでも、もう一度レビューします。 |
 
 呼び出されるワークフロー内の`vars.*`は**呼び出し元**リポジトリを基準に

@@ -55,6 +55,13 @@ set — see "pr-gate.yml invariants" below.
   PR-author-controlled). The event PR always wins over `pr-number`,
   and `pr-number` is honoured on `workflow_dispatch` only — a schedule
   or push job passing it must not start secret-bearing reviews.
+  Two consequences of on-demand rounds being routine now: a non-ahead
+  compare is checked against the live head first (a replayed old event —
+  a job re-run after a later round — is skipped rather than reviewed,
+  which would move the ledger back), and a dispatched run re-reads the
+  head right after `gh pr diff` and stops if it moved, since no
+  `synchronize` run will replace it. `force` never takes the docs-only
+  skip, which would leave `last_sha` behind for every later dispatch.
   `tests/test_dispatch.sh` executes the resolver with `gh` mocked.
 - **Model output is data.** Parse it from files; never `eval` it or echo it
   raw (it could emit `::workflow-command::` lines). Ledger content is

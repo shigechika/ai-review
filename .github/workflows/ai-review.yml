@@ -130,8 +130,8 @@ name: AI review
 #     model                 deployment name           (vars.AI_REVIEW_MODEL, gpt-6.2-sol)
 #     reasoning-effort      reviewer effort           (vars.AI_REVIEW_EFFORT, high)
 #     max-total-file-bytes  attachment budget, changed + imported files (131072)
-#     pr-number             PR to review on a non-pull_request event, e.g.
-#                           workflow_dispatch; ignored on pull_request
+#     pr-number             PR to review on workflow_dispatch; ignored when
+#                           the event carries a PR, refused on other events
 #     force                 review again even if the head was reviewed (false)
 #   vars only (no input):
 #     AI_REVIEW_VERIFY_EFFORT  verifier effort (low)
@@ -188,7 +188,7 @@ on:
         required: false
         default: ""
       pr-number:
-        description: "Pull request to review when the caller event is not pull_request (e.g. workflow_dispatch); ignored on pull_request events"
+        description: "Pull request to review on a workflow_dispatch event (on-demand re-review); ignored when the event carries a pull request; any other event with it set is skipped"
         type: string
         required: false
         default: ""
@@ -376,16 +376,23 @@ jobs:
             fi
             HEAD_SHA=$(printf '%s' "$pj" | jq -r '.head.sha // empty' 2>/dev/null || true)
             BASE_SHA=$(printf '%s' "$pj" | jq -r '.base.sha // empty' 2>/dev/null || true)
-            if [ "$(printf '%s\n%s\n' "$HEAD_SHA" "$BASE_SHA" | grep -Ecx '[0-9a-f]{40}' || true)" != 2 ]; then
-              echo "::warning::pull request #$n: unreadable head/base SHA — skipping AI review"
-              return 1
-            fi
+            # Each value checked on its own: a combined line count would
+            # accept a value carrying an embedded newline (ai-review R1F2).
+            for v in "$HEAD_SHA" "$BASE_SHA"; do
+              case "$v" in *[!0-9a-f]*|'') v=bad ;; esac
+              if [ "${#v}" -ne 40 ]; then
+                echo "::warning::pull request #$n: unreadable head/base SHA — skipping AI review"
+                return 1
+              fi
+            done
             TITLE=$(printf '%s' "$pj" | jq -r '.title // ""' 2>/dev/null || true)
             CHANGED_FILES=$(printf '%s' "$pj" | jq -r '.changed_files // empty | tostring' 2>/dev/null || true)
             PR=$n
+            DISPATCHED=1
             echo "::notice::dispatch: reviewing pull request #$n at its current head"
             return 0
           } # /resolve_dispatch_pr
+          DISPATCHED=0
           if [ -z "$PR" ] && [ -n "${PR_NUMBER_INPUT:-}" ]; then
             if [ "${EVENT_NAME:-}" != workflow_dispatch ]; then
               echo "::warning::pr-number is honoured on workflow_dispatch events only — skipping AI review"
@@ -704,6 +711,20 @@ jobs:
               # round) while the ledger records the rewritten head as
               # reviewed. Degrade to a full-diff round instead (found by
               # this workflow reviewing its own change, R1F2).
+              # A non-ahead compare is either a force-push (review in full,
+              # below) or a REPLAYED old event — a job re-run after a later
+              # round, which dispatch makes routine. Reviewing the replay
+              # would read files at the old head against the live diff and
+              # move the ledger back to the old head. The live head tells
+              # them apart; a failed lookup keeps the full-diff review.
+              if [ "$cstatus" != "ahead" ]; then
+                live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
+                if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then
+                  echo "::notice::this event is for head $HEAD_SHA but the pull request has since moved on — a replayed event (job re-run?), skipping; dispatch the caller workflow with pr-number to review the current head"
+                  _gc_stale_stickies "$COMMENT_ID"
+                  exit 0
+                fi
+              fi
               if [ "$cstatus" != "ahead" ]; then
                 echo "::notice::compare status '${cstatus:-unknown}' since $LAST_SHA is not strictly ahead (force-push rewrote history?) — degrading to a full-diff review"
               elif [ "$nfiles" -eq 0 ]; then
@@ -727,7 +748,10 @@ jobs:
                 # docs-mode PR every delta is *.md by definition, and
                 # skipping would mean no push after round 1 is ever
                 # re-reviewed — findings could never be verified fixed.
-                if [ "$docs_only" = "true" ] && [ "$nfiles" -lt 300 ] && [ "$DOCS_MODE" != "1" ]; then
+                # force (a manual request) is never skipped as docs-only:
+                # the skip would leave last_sha behind and every later
+                # forced dispatch would skip the same way (/code-review).
+                if [ "$docs_only" = "true" ] && [ "$nfiles" -lt 300 ] && [ "$DOCS_MODE" != "1" ] && [ "${FORCE:-false}" != true ]; then
                   echo "::notice::docs-only delta since $LAST_SHA (all *.md) — skipping this review round"
                   _gc_stale_stickies "$COMMENT_ID"
                   exit 0
@@ -789,6 +813,19 @@ jobs:
           # The diff is fetched to its own file (not piped straight into the
           # prompt) because the verifier pass below reuses it as ground truth.
           gh pr diff "$PR" 2>/dev/null | head -c 100000 > fulldiff.txt || true
+          # Dispatch path: the diff is fetched by PR number, not pinned to
+          # HEAD_SHA. If the head moved since resolve_dispatch_pr, the diff
+          # and the attachments (read at HEAD_SHA) would describe two
+          # revisions and the ledger would record the older one. Nothing is
+          # synchronize-triggered to replace this run, so say so and stop
+          # (ai-review R1F1 on PR #78).
+          if [ "$DISPATCHED" = 1 ]; then
+            live_now=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null || true)
+            if [ "$live_now" != "$HEAD_SHA" ]; then
+              echo "::notice::the pull request head moved (or could not be re-read) during this dispatched run — skipping; dispatch again to review the current head"
+              exit 0
+            fi
+          fi
           if [ ! -s fulldiff.txt ]; then
             echo "::warning::could not fetch the PR diff (GitHub API error?) — skipping AI review"
             exit 0

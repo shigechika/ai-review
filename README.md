@@ -158,15 +158,17 @@ can never block a PR.
    **Optional — on-demand re-review.** Re-running a finished job does
    *not* review new commits: GitHub replays the original event, whose
    `head.sha` is the head from when the PR was opened, so the run reports
-   it as already reviewed and skips. To ask for one more review (after
+   it as already reviewed and skips (or, if a later round has reviewed a
+   newer head, as a replayed event). To ask for one more review (after
    pushing fixes with `synchronize` dropped, or after changing settings
    such as `AI_REVIEW_HIGH_PATHS`), also listen to `workflow_dispatch` and
    pass the PR number:
 
    ```yaml
+   name: AI review
    on:
      pull_request:
-       types: [opened, reopened, ready_for_review]
+       types: [opened, reopened, ready_for_review, synchronize]
      workflow_dispatch:
        inputs:
          pr-number:
@@ -176,6 +178,9 @@ can never block a PR.
            description: "Review even if the current head was already reviewed"
            type: boolean
            default: false
+   permissions:
+     contents: read
+     pull-requests: write
    concurrency:
      group: ai-review-${{ github.event.pull_request.number || inputs.pr-number }}
      cancel-in-progress: true
@@ -190,7 +195,9 @@ can never block a PR.
          AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
    ```
 
-   (`permissions:` as above.) Then `gh workflow run ai-review.yml -f
+   This is the step 2 file with the `workflow_dispatch` block, the
+   `concurrency` group and the `with:` lines added; keep or drop
+   `synchronize` as above. Then `gh workflow run ai-review.yml -f
    pr-number=123` reviews the PR's **current** head: new commits since the
    last round in delta mode, as a `synchronize` run would. If the head has
    not changed, add `-f force=true` to review it again in full. Either way
@@ -316,7 +323,7 @@ Everything is optional. Each setting resolves as
 | — | `AI_REVIEW_README` | `true` | `false` stops attaching the READMEs as documentation evidence on code PRs (see 8). |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true` replays Copilot's existing review into the prompt (see 10). |
 | `max-total-file-bytes` | — | `131072` | Combined byte budget for attached file contents: changed files first, then the modules they import. |
-| `pr-number` | — | empty | PR to review on a `workflow_dispatch` event (on-demand re-review). Ignored on `pull_request` events; any other event with it set is skipped with a warning. |
+| `pr-number` | — | empty | PR to review on a `workflow_dispatch` event (on-demand re-review). Ignored when the event itself carries a pull request (`pull_request` and similar); on any other event without one, setting it skips the run with a warning. |
 | `force` | — | `false` | Review again even if the current head was already reviewed. |
 
 Because a called workflow resolves `vars.*` against the **calling**

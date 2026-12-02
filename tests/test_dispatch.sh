@@ -24,13 +24,14 @@ SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 # pr_json [jq-update] -> a same-repo, open, non-draft PR #12, then the
 # update applied (e.g. '.draft = true').
 pr_json() {
+  [ $# -gt 0 ] || set -- .
   jq -nc --arg h "$SHA_H" --arg b "$SHA_B" '{
       number: 12, state: "open", draft: false,
       title: "Fix the thing", changed_files: 3,
       user: {login: "alice"},
       head: {sha: $h, ref: "fix/thing", repo: {full_name: "o/r"}},
       base: {sha: $b}
-    }' | jq -c "${1:-.}"
+    }' | jq -c "$@"
 }
 
 # res <pr-number> <mock-json-or-FAIL> -> "rc=<s> pr=<PR> head=<..> base=<..> files=<..> calls=<n> | <log>"
@@ -104,10 +105,25 @@ t "an unreadable base SHA skips"                "rc=1 pr=" \
   "$(res 12 "$(pr_json '.base.sha = null')" | cut -d' ' -f1,2)"
 t "malformed JSON skips"                        "rc=1 pr=" \
   "$(res 12 'not json' | cut -d' ' -f1,2)"
-# PR-author-controlled strings never reach a log line.
-t "title, branch and login are never echoed"    "yes" \
-  "$(out=$(res 12 "$(pr_json '.title = "::error::t" | .head.ref = "release-please--::error::r"')")
-     case "$out" in *'::error::'*) echo no ;; *) echo yes ;; esac)"
+# PR-author-controlled strings never reach a log line — on the SUCCESS
+# path, where the dispatch notice is printed, and on a refusal path.
+# (A refusal-only case could not see a title added to the success
+# notice: /code-review on PR #78.)
+t "title and login never echoed on success"     "rc=0 yes" \
+  "$(out=$(res 12 "$(pr_json '.title = "::error::t" | .user.login = "::error::l"')")
+     printf '%s ' "${out%% *}"; case "$out" in *'::error::'*) echo no ;; *) echo yes ;; esac)"
+t "branch never echoed on a refusal"            "rc=1 yes" \
+  "$(out=$(res 12 "$(pr_json '.head.ref = "release-please--::error::r"')")
+     printf '%s ' "${out%% *}"; case "$out" in *'::error::'*) echo no ;; *) echo yes ;; esac)"
+# One valid line plus junk: a combined line count accepted this.
+t "a SHA with an embedded newline skips"        "rc=1 pr=" \
+  "$(res 12 "$(pr_json --arg x "$SHA_B" '.base.sha = ($x + "\nextra")')" | cut -d' ' -f1,2)"
+# Forty characters, not hex: only the per-value charset check sees it.
+t "a 40-character non-hex SHA skips"            "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.head.sha = "gggggggggggggggggggggggggggggggggggggggg"')" | cut -d' ' -f1,2)"
+t "a successful resolve marks the run dispatched" "1" \
+  "$( ( GH_REPO=o/r PR="" DISPATCHED=0; MOCK=$(pr_json); gh() { printf '%s' "$MOCK"; }
+        . /tmp/dp_fn.sh; resolve_dispatch_pr 12 >/dev/null 2>&1; printf '%s' "$DISPATCHED" ) )"
 
 # ---- force: review an already-reviewed head again, in full ----
 extract_between 'FORCE_SAME=0' 'FORCE_SAME=1' > /tmp/dp_force.sh
@@ -125,6 +141,20 @@ t "force with new commits keeps delta mode"     "0" "$(fs "$SHA_B" "$SHA_H" true
 t "force on a first round changes nothing"      "0" "$(fs "" "$SHA_H" true)"
 t "the delta guard is bypassed when forced"     "yes" \
   "$(grep -qxF 'if [ -n "$LAST_SHA" ] && [ "$FORCE_SAME" = 0 ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+# force must not be skipped as docs-only when the head moved on: the skip
+# leaves last_sha behind, so every later forced dispatch would skip too.
+t "force bypasses the docs-only skip"           "yes" \
+  "$(grep -qF '[ "$DOCS_MODE" != "1" ] && [ "${FORCE:-false}" != true ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+# A replayed old event (job re-run after a later round) is told apart
+# from a force-push by the live head, and skipped before the full-diff
+# degrade — otherwise the ledger moves back to the old head.
+t "a replayed event is skipped before the degrade" "yes" \
+  "$(awk '/this event is for head .* has since moved on/ && !r {r=NR} /is not strictly ahead \(force-push rewrote history\?\)/ && !d {d=NR} END {print (r && d > r) ? "yes" : "no"}' /tmp/dp_run.sh)"
+t "...only when the live head differs"          "yes" \
+  "$(grep -qxF '      if [ -n "$live_now" ] && [ "$live_now" != "$HEAD_SHA" ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+# Dispatch path: head re-read right after the diff fetch.
+t "dispatched run re-reads the head after the diff" "yes" \
+  "$(awk '/^gh pr diff "\$PR" 2>\/dev\/null \| head -c 100000 > fulldiff.txt/ {f=NR} f && /^if \[ "\$DISPATCHED" = 1 \]; then$/ && !g {g=NR} END {print (f && g == f + 7) ? "yes" : "no"}' /tmp/dp_run.sh)"
 t "the skip notice says how to ask again"       "yes" \
   "$(grep -qF 'dispatch the caller workflow with pr-number, and force=true' /tmp/dp_run.sh && echo yes || echo no)"
 
