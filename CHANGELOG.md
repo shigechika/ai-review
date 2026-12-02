@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.0](https://github.com/shigechika/ai-review/compare/v1.12.0...v1.13.0) (2026-12-02)
+
+
+### Features
+
+* on-demand re-review via workflow_dispatch with pr-number and force ([#78](https://github.com/shigechika/ai-review/issues/78)) ([ad4972c](https://github.com/shigechika/ai-review/commit/ad4972cfd0b4fae2b692c46964b92b55d4604e0f))
+
 ## [1.12.0](https://github.com/shigechika/ai-review/compare/v1.11.0...v1.12.0) (2026-12-02)
 
 
