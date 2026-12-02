@@ -43,6 +43,17 @@ set — see "pr-gate.yml invariants" below.
   file on the runner's disk, and the workflow must never be wired to
   `pull_request_target`. (This is the one invariant `pr-gate.yml`
   deliberately violates — see below for why that is safe there.)
+  The one sanctioned addition is `workflow_dispatch` with `pr-number`
+  (issue #77, on-demand re-review). A dispatched run HAS the base
+  secrets, so `resolve_dispatch_pr` refuses a fork head, including a
+  deleted fork (`head.repo` null) — that refusal is what keeps the
+  dispatch path at parity with `pull_request`, which never gives a fork
+  secrets; do not relax it without a separate decision. The job-level
+  `if:` cannot see a dispatched PR, so the draft / release-please /
+  Dependabot skips are repeated in the resolver, and its notices name
+  only the validated number (title, branch and login are
+  PR-author-controlled). The event PR always wins over `pr-number`.
+  `tests/test_dispatch.sh` executes the resolver with `gh` mocked.
 - **Model output is data.** Parse it from files; never `eval` it or echo it
   raw (it could emit `::workflow-command::` lines). Ledger content is
   model-influenced: keep the author filter, shape validation and

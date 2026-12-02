@@ -105,6 +105,10 @@ name: AI review
 # pull_request, NOT pull_request_target: _target would run with secrets
 # against an attacker-controlled head, the classic pwn-request antipattern.
 # Consequence: fork PRs get no secrets and therefore no AI review — accepted.
+# A caller MAY also listen to workflow_dispatch and pass pr-number for an
+# on-demand re-review (issue #77). That run has secrets, so the engine
+# refuses a fork head there (resolve_dispatch_pr) and keeps parity with
+# what pull_request already allows: same-repository heads only.
 #
 # Nothing is read from the PR head as a file on disk: everything arrives over
 # the API and the job never checks out. Note what that does NOT say — the
@@ -126,6 +130,9 @@ name: AI review
 #     model                 deployment name           (vars.AI_REVIEW_MODEL, gpt-6.2-sol)
 #     reasoning-effort      reviewer effort           (vars.AI_REVIEW_EFFORT, high)
 #     max-total-file-bytes  attachment budget, changed + imported files (131072)
+#     pr-number             PR to review on a non-pull_request event, e.g.
+#                           workflow_dispatch; ignored on pull_request
+#     force                 review again even if the head was reviewed (false)
 #   vars only (no input):
 #     AI_REVIEW_VERIFY_EFFORT  verifier effort (low)
 #     AI_REVIEW_DOCS_MODEL / _DOCS_EFFORT   low tier: docs-mode PRs
@@ -180,6 +187,16 @@ on:
         type: string
         required: false
         default: ""
+      pr-number:
+        description: "Pull request to review when the caller event is not pull_request (e.g. workflow_dispatch); ignored on pull_request events"
+        type: string
+        required: false
+        default: ""
+      force:
+        description: "Review again even if the current head was already reviewed (default: false)"
+        type: boolean
+        required: false
+        default: false
     secrets:
       AI_REVIEW_ENDPOINT:
         description: "OpenAI-compatible resource root URL — treat as a credential"
@@ -284,11 +301,92 @@ jobs:
           # Via env, not inline ${{ }} in run:, so a crafted title can't
           # inject shell.
           TITLE: ${{ github.event.pull_request.title }}
+          # On-demand re-review (issue #77). PR_NUMBER_INPUT is read only
+          # when the event carries no pull_request: a caller that also
+          # listens to workflow_dispatch passes it, and resolve_dispatch_pr
+          # below fetches the CURRENT head over the API — a re-run of the
+          # job would replay the old event payload instead.
+          PR_NUMBER_INPUT: ${{ inputs['pr-number'] }}
+          FORCE: ${{ inputs.force }}
         run: |
+          # ---------- Dispatch path: resolve the PR from pr-number ----------
+          # Used only when the event carries no pull_request (the caller
+          # added workflow_dispatch). Only users with write access can
+          # dispatch, but a dispatched run HAS the base repository secrets,
+          # which a fork PR run under pull_request never gets. The engine
+          # never checks out or executes head content, so a same-repo head
+          # here is the same trust class as a same-repo pull_request run;
+          # a fork head (or a deleted fork, head.repo null) is refused so
+          # the dispatch path cannot hand a fork the secrets that
+          # pull_request deliberately withholds. The job-level if: reads the
+          # event payload, which is empty here, so the same skips (draft,
+          # same-repo release-please branch, Dependabot) are applied to the
+          # fetched PR instead. Notices name only the validated number and
+          # fixed text: title, branch and login are PR-author-controlled.
+          resolve_dispatch_pr() {
+            local n=$1 pj v
+            case "$n" in
+              ''|*[!0-9]*|0*)
+                echo "::warning::pr-number is not a positive integer — skipping AI review"
+                return 1 ;;
+            esac
+            if [ "${#n}" -gt 9 ]; then
+              echo "::warning::pr-number is out of range — skipping AI review"
+              return 1
+            fi
+            if ! pj=$(gh api "repos/$GH_REPO/pulls/$n" 2>/dev/null); then
+              echo "::warning::could not fetch pull request #$n — skipping AI review"
+              return 1
+            fi
+            v=$(printf '%s' "$pj" | jq -r '.number // empty | tostring' 2>/dev/null || true)
+            if [ "$v" != "$n" ]; then
+              echo "::warning::pull request #$n: unexpected API response — skipping AI review"
+              return 1
+            fi
+            v=$(printf '%s' "$pj" | jq -r '.state // empty' 2>/dev/null || true)
+            if [ "$v" != open ]; then
+              echo "::notice::pull request #$n is not open — skipping AI review"
+              return 1
+            fi
+            v=$(printf '%s' "$pj" | jq -r '.draft == true' 2>/dev/null || true)
+            if [ "$v" != false ]; then
+              echo "::notice::pull request #$n is a draft (or its draft state is unreadable) — skipping AI review, as on pull_request events"
+              return 1
+            fi
+            v=$(printf '%s' "$pj" | jq -r '.head.repo.full_name // empty' 2>/dev/null || true)
+            if [ -z "$v" ] || [ "$v" != "$GH_REPO" ]; then
+              echo "::notice::pull request #$n has a fork head (or its fork was deleted) — the dispatch path reviews same-repository pull requests only"
+              return 1
+            fi
+            v=$(printf '%s' "$pj" | jq -r '(.head.ref // "") | startswith("release-please--")' 2>/dev/null || true)
+            if [ "$v" != false ]; then
+              echo "::notice::pull request #$n is a release-please branch (or its branch is unreadable) — skipping AI review, as on pull_request events"
+              return 1
+            fi
+            v=$(printf '%s' "$pj" | jq -r '.user.login // empty' 2>/dev/null || true)
+            if [ -z "$v" ] || [ "$v" = "dependabot[bot]" ]; then
+              echo "::notice::pull request #$n is a Dependabot pull request (or its author is unreadable) — skipping AI review, as on pull_request events"
+              return 1
+            fi
+            HEAD_SHA=$(printf '%s' "$pj" | jq -r '.head.sha // empty' 2>/dev/null || true)
+            BASE_SHA=$(printf '%s' "$pj" | jq -r '.base.sha // empty' 2>/dev/null || true)
+            if [ "$(printf '%s\n%s\n' "$HEAD_SHA" "$BASE_SHA" | grep -Ecx '[0-9a-f]{40}' || true)" != 2 ]; then
+              echo "::warning::pull request #$n: unreadable head/base SHA — skipping AI review"
+              return 1
+            fi
+            TITLE=$(printf '%s' "$pj" | jq -r '.title // ""' 2>/dev/null || true)
+            CHANGED_FILES=$(printf '%s' "$pj" | jq -r '.changed_files // empty | tostring' 2>/dev/null || true)
+            PR=$n
+            echo "::notice::dispatch: reviewing pull request #$n at its current head"
+            return 0
+          } # /resolve_dispatch_pr
+          if [ -z "$PR" ] && [ -n "${PR_NUMBER_INPUT:-}" ]; then
+            if ! resolve_dispatch_pr "$PR_NUMBER_INPUT"; then exit 0; fi
+          fi
           if [ -z "$PR" ]; then
-            # A caller wired this workflow to a non-pull_request event;
-            # there is nothing to review.
-            echo "::warning::no pull_request in the event payload — skipping AI review"
+            # A caller wired this workflow to a non-pull_request event
+            # without passing pr-number; there is nothing to review.
+            echo "::warning::no pull_request in the event payload and no pr-number input — skipping AI review"
             exit 0
           fi
           if [ -z "$ENDPOINT" ] || [ -z "$API_KEY" ]; then
@@ -543,9 +641,23 @@ jobs:
           DELTA_MODE=0
           DELTA_FILES=""
           : > delta.txt
-          if [ -n "$LAST_SHA" ]; then
+          # force (issue #77): the head was already reviewed, but the caller
+          # asked again — typically after changing settings such as
+          # AI_REVIEW_HIGH_PATHS. Review it in full: there is no delta to
+          # compare against itself, and the delta guard below (with the
+          # docs-only skip behind it) is bypassed entirely rather than fed
+          # an identical compare. The ledger and round counter carry on, so
+          # findings stay continuous and dismissed ones stay dismissed.
+          FORCE_SAME=0
+          if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "${FORCE:-false}" = true ]; then
+            echo "::notice::force: head $HEAD_SHA was reviewed in round $prev_rounds — reviewing it again in full"
+            FORCE_SAME=1
+          fi
+          if [ -n "$LAST_SHA" ] && [ "$FORCE_SAME" = 0 ]; then
             if [ "$LAST_SHA" = "$HEAD_SHA" ]; then
-              echo "::notice::head $HEAD_SHA already reviewed in round $prev_rounds — nothing new, skipping"
+              # A re-run of the job replays the ORIGINAL event payload, so
+              # its head.sha is the old one; new commits are never seen.
+              echo "::notice::head $HEAD_SHA already reviewed in round $prev_rounds — nothing new, skipping (to review again, dispatch the caller workflow with pr-number, and force=true if the head is unchanged; re-running this job replays the old event)"
               _gc_stale_stickies "$COMMENT_ID"
               exit 0
             fi

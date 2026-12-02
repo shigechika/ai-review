@@ -155,6 +155,49 @@ can never block a PR.
    Drop `synchronize` from `types` if you want one review per PR instead of
    one per push.
 
+   **Optional — on-demand re-review.** Re-running a finished job does
+   *not* review new commits: GitHub replays the original event, whose
+   `head.sha` is the head from when the PR was opened, so the run reports
+   it as already reviewed and skips. To ask for one more review (after
+   pushing fixes with `synchronize` dropped, or after changing settings
+   such as `AI_REVIEW_HIGH_PATHS`), also listen to `workflow_dispatch` and
+   pass the PR number:
+
+   ```yaml
+   on:
+     pull_request:
+       types: [opened, reopened, ready_for_review]
+     workflow_dispatch:
+       inputs:
+         pr-number:
+           description: "Pull request number to review"
+           required: true
+         force:
+           description: "Review even if the current head was already reviewed"
+           type: boolean
+           default: false
+   concurrency:
+     group: ai-review-${{ github.event.pull_request.number || inputs.pr-number }}
+     cancel-in-progress: true
+   jobs:
+     review:
+       uses: shigechika/ai-review/.github/workflows/ai-review.yml@v1
+       with:
+         pr-number: ${{ inputs.pr-number }}
+         force: ${{ inputs.force || false }}
+       secrets:
+         AI_REVIEW_ENDPOINT: ${{ secrets.AI_REVIEW_ENDPOINT }}
+         AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
+   ```
+
+   (`permissions:` as above.) Then `gh workflow run ai-review.yml -f
+   pr-number=123` reviews the PR's **current** head: new commits since the
+   last round in delta mode, as a `synchronize` run would. If the head has
+   not changed, add `-f force=true` to review it again in full. Either way
+   the ledger and round counter carry on. The dispatch path applies the
+   same skips (draft, `release-please--*`, Dependabot) and reviews
+   same-repository PRs only — see Security model.
+
 That covers review itself. Draft PRs, `release-please--*` branches and
 Dependabot PRs are skipped by the engine itself.
 
@@ -273,6 +316,8 @@ Everything is optional. Each setting resolves as
 | — | `AI_REVIEW_README` | `true` | `false` stops attaching the READMEs as documentation evidence on code PRs (see 8). |
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true` replays Copilot's existing review into the prompt (see 10). |
 | `max-total-file-bytes` | — | `131072` | Combined byte budget for attached file contents: changed files first, then the modules they import. |
+| `pr-number` | — | empty | PR to review when the event is not `pull_request` (on-demand re-review via `workflow_dispatch`). Ignored on `pull_request` events. |
+| `force` | — | `false` | Review again even if the current head was already reviewed. |
 
 Because a called workflow resolves `vars.*` against the **calling**
 repository, per-repo settings (e.g. `AI_REVIEW_LANG=ja`) need no input
@@ -474,6 +519,12 @@ the short version:
 - **`pull_request`, never `pull_request_target`** — the job must not run
   with secrets against an attacker-controlled head. Consequence: fork PRs
   have no secrets and get no review. Accepted.
+- **`workflow_dispatch` re-review is same-repository only.** A dispatched
+  run has the base repository's secrets (only users with write access can
+  dispatch). The engine refuses a fork head there, including a deleted
+  fork, so the dispatch path never gives a fork what `pull_request`
+  withholds; for a same-repository head it is the same trust class as a
+  `pull_request` run. `pr-number` must be a plain positive integer.
 - **No checkout of PR content.** The diff and changed-file contents are
   fetched over the GitHub API and written to plain text files the
   workflow itself names, purely to assemble the prompt — but the PR's

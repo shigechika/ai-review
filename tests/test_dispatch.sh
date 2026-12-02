@@ -1,0 +1,147 @@
+#!/bin/bash
+# On-demand re-review (issue #77): resolve_dispatch_pr and the force path.
+#
+# Both are EXECUTED from the committed YAML, with gh mocked, under
+# errexit like the engine (bash -e). The resolver is the only place a
+# dispatched run decides whether to proceed with the base repository
+# secrets, so every refusal is pinned here, not just the happy path.
+set -u
+cd "$(dirname "$0")" || exit 1
+# shellcheck source=tests/lib.sh
+. ./lib.sh
+
+extract_run > /tmp/dp_run.sh
+extract_between 'resolve_dispatch_pr() {' '} # /resolve_dispatch_pr' > /tmp/dp_fn.sh
+
+t "resolve_dispatch_pr extracted"               "yes" \
+  "$([ -s /tmp/dp_fn.sh ] && grep -qF 'resolve_dispatch_pr() {' /tmp/dp_fn.sh && echo yes || echo no)"
+t "...and the extraction is closed"             "yes" \
+  "$(tail -1 /tmp/dp_fn.sh | grep -qF '} # /resolve_dispatch_pr' && echo yes || echo no)"
+
+SHA_H=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+# pr_json [jq-update] -> a same-repo, open, non-draft PR #12, then the
+# update applied (e.g. '.draft = true').
+pr_json() {
+  jq -nc --arg h "$SHA_H" --arg b "$SHA_B" '{
+      number: 12, state: "open", draft: false,
+      title: "Fix the thing", changed_files: 3,
+      user: {login: "alice"},
+      head: {sha: $h, ref: "fix/thing", repo: {full_name: "o/r"}},
+      base: {sha: $b}
+    }' | jq -c "${1:-.}"
+}
+
+# res <pr-number> <mock-json-or-FAIL> -> "rc=<s> pr=<PR> head=<..> base=<..> files=<..> calls=<n> | <log>"
+res() {
+  (
+    GH_REPO=o/r PR="" HEAD_SHA="" BASE_SHA="" TITLE="" CHANGED_FILES=""
+    MOCK=$2
+    : > /tmp/dp_calls.txt
+    gh() {
+      printf '%s\n' "$*" >> /tmp/dp_calls.txt
+      if [ "$MOCK" = FAIL ]; then return 1; fi
+      printf '%s' "$MOCK"
+    }
+    # shellcheck disable=SC1091
+    . /tmp/dp_fn.sh
+    set -e
+    rc=0
+    resolve_dispatch_pr "$1" > /tmp/dp_log.txt 2>&1 || rc=$?
+    set +e
+    printf 'rc=%s pr=%s head=%s base=%s files=%s calls=%s | %s' \
+      "$rc" "$PR" "${HEAD_SHA:0:4}" "${BASE_SHA:0:4}" "$CHANGED_FILES" \
+      "$(wc -l < /tmp/dp_calls.txt | tr -d ' ')" "$(tr '\n' ' ' < /tmp/dp_log.txt)"
+  )
+}
+head5() { cut -d' ' -f1-6; }
+
+# ---- the happy path: values come from the API, i.e. the CURRENT head ----
+t "a same-repo open PR resolves"                "rc=0 pr=12 head=aaaa base=bbbb files=3 calls=1" \
+  "$(res 12 "$(pr_json)" | head5)"
+t "...and asks the API for that PR"             "api repos/o/r/pulls/12" \
+  "$(res 12 "$(pr_json)" >/dev/null; cat /tmp/dp_calls.txt)"
+t "...and says it is the dispatch path"         "yes" \
+  "$(case "$(res 12 "$(pr_json)")" in *'::notice::dispatch: reviewing pull request #12'*) echo yes ;; *) echo no ;; esac)"
+t "the title is taken from the API"             "Fix the thing" \
+  "$( ( GH_REPO=o/r PR="" TITLE=""; MOCK=$(pr_json); gh() { printf '%s' "$MOCK"; }
+        . /tmp/dp_fn.sh; resolve_dispatch_pr 12 >/dev/null 2>&1; printf '%s' "$TITLE" ) )"
+
+# ---- pr-number validation: before it reaches an API path ----
+for bad in '' abc 0 012 '1;id' '1 2' '-3' 1234567890; do
+  t "pr-number [$bad] is refused without an API call" "rc=1 pr= head= base= files= calls=0" \
+    "$(res "$bad" "$(pr_json)" | head5)"
+done
+t "...and the bad value is never echoed"        "yes" \
+  "$(case "$(res '::error::x' "$(pr_json)")" in *'::error::x'*) echo no ;; *) echo yes ;; esac)"
+
+# ---- refusals on the fetched PR (each would otherwise get secrets) ----
+t "API failure skips"                           "rc=1 pr= head= base= files= calls=1" \
+  "$(res 12 FAIL | head5)"
+t "a different PR number in the response skips" "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.number = 13')" | cut -d' ' -f1,2)"
+t "a closed PR skips"                           "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.state = "closed"')" | cut -d' ' -f1,2)"
+t "a draft skips, as on pull_request"           "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.draft = true')" | cut -d' ' -f1,2)"
+t "a fork head is refused"                      "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.head.repo.full_name = "evil/r"')" | cut -d' ' -f1,2)"
+t "a deleted fork (head.repo null) is refused"  "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.head.repo = null')" | cut -d' ' -f1,2)"
+t "...and the refusal says why"                 "yes" \
+  "$(case "$(res 12 "$(pr_json '.head.repo = null')")" in *'same-repository pull requests only'*) echo yes ;; *) echo no ;; esac)"
+t "a same-repo release-please branch skips"     "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.head.ref = "release-please--branches--main"')" | cut -d' ' -f1,2)"
+t "a Dependabot PR skips"                       "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.user.login = "dependabot[bot]"')" | cut -d' ' -f1,2)"
+t "an unreadable head SHA skips"                "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.head.sha = "nothex"')" | cut -d' ' -f1,2)"
+t "an unreadable base SHA skips"                "rc=1 pr=" \
+  "$(res 12 "$(pr_json '.base.sha = null')" | cut -d' ' -f1,2)"
+t "malformed JSON skips"                        "rc=1 pr=" \
+  "$(res 12 'not json' | cut -d' ' -f1,2)"
+# PR-author-controlled strings never reach a log line.
+t "title, branch and login are never echoed"    "yes" \
+  "$(out=$(res 12 "$(pr_json '.title = "::error::t" | .head.ref = "release-please--::error::r"')")
+     case "$out" in *'::error::'*) echo no ;; *) echo yes ;; esac)"
+
+# ---- force: review an already-reviewed head again, in full ----
+extract_between 'FORCE_SAME=0' 'FORCE_SAME=1' > /tmp/dp_force.sh
+echo 'fi' >> /tmp/dp_force.sh
+t "force block extracted"                       "yes" \
+  "$(grep -qF 'FORCE_SAME=0' /tmp/dp_force.sh && grep -qF 'FORCE_SAME=1' /tmp/dp_force.sh && echo yes || echo no)"
+fs() { # fs <last> <head> <force> -> FORCE_SAME
+  ( LAST_SHA=$1 HEAD_SHA=$2 FORCE=$3 prev_rounds=2; set -e
+    # shellcheck disable=SC1091
+    . /tmp/dp_force.sh >/dev/null; printf '%s' "$FORCE_SAME" )
+}
+t "force on an unchanged head reviews again"    "1" "$(fs "$SHA_H" "$SHA_H" true)"
+t "no force on an unchanged head still skips"   "0" "$(fs "$SHA_H" "$SHA_H" false)"
+t "force with new commits keeps delta mode"     "0" "$(fs "$SHA_B" "$SHA_H" true)"
+t "force on a first round changes nothing"      "0" "$(fs "" "$SHA_H" true)"
+t "the delta guard is bypassed when forced"     "yes" \
+  "$(grep -qxF 'if [ -n "$LAST_SHA" ] && [ "$FORCE_SAME" = 0 ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+t "the skip notice says how to ask again"       "yes" \
+  "$(grep -qF 'dispatch the caller workflow with pr-number, and force=true' /tmp/dp_run.sh && echo yes || echo no)"
+
+# ---- wiring ----
+t "the event PR wins: resolve only when PR is empty" "yes" \
+  "$(grep -qxF 'if [ -z "$PR" ] && [ -n "${PR_NUMBER_INPUT:-}" ]; then' /tmp/dp_run.sh && echo yes || echo no)"
+t "a refusal soft-fails (exit 0)"               "yes" \
+  "$(grep -qxF '  if ! resolve_dispatch_pr "$PR_NUMBER_INPUT"; then exit 0; fi' /tmp/dp_run.sh && echo yes || echo no)"
+t "resolution precedes the empty-PR check"      "yes" \
+  "$(awk '/^  if ! resolve_dispatch_pr/ && !r {r=NR} /no pull_request in the event payload and no pr-number input/ && !w {w=NR} END {print (r && w > r) ? "yes" : "no"}' /tmp/dp_run.sh)"
+t "inputs are declared"                         "yes" \
+  "$(grep -qF '      pr-number:' "$ENGINE" && grep -qF '      force:' "$ENGINE" && echo yes || echo no)"
+t "inputs reach the env"                        "yes" \
+  "$(grep -qF "PR_NUMBER_INPUT: \${{ inputs['pr-number'] }}" "$ENGINE" \
+     && grep -qF 'FORCE: ${{ inputs.force }}' "$ENGINE" && echo yes || echo no)"
+t "both READMEs document pr-number and force"   "yes" \
+  "$(for f in ../README.md ../README.ja.md; do
+       for v in pr-number force=true workflow_dispatch; do
+         grep -qF "$v" "$f" || { echo no; exit 0; }
+       done
+     done; echo yes)"
+
+t_summary
