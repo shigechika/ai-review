@@ -158,8 +158,8 @@ can never block a PR.
    **Optional — on-demand re-review.** Re-running a finished job does
    *not* review new commits: GitHub replays the original event, whose
    `head.sha` is the head from when the PR was opened, so the run reports
-   it as already reviewed and skips (or, if the pull request has moved on
-   since, as a replayed event). To ask for one more review (after
+   it as already reviewed and skips (or, from round 2 on, if the pull
+   request has moved on since, as a replayed event). To ask for one more review (after
    pushing fixes with `synchronize` dropped, or after changing settings
    such as `AI_REVIEW_HIGH_PATHS`), also listen to `workflow_dispatch` and
    pass the PR number:
@@ -324,7 +324,7 @@ Everything is optional. Each setting resolves as
 | — | `AI_REVIEW_PRIOR_REVIEW` | `false` | `true` replays Copilot's existing review into the prompt (see 10). |
 | `max-total-file-bytes` | — | `131072` | Combined byte budget for attached file contents: changed files first, then the modules they import. |
 | `pr-number` | — | empty | PR to review on a `workflow_dispatch` event (on-demand re-review). Ignored when the event itself carries a pull request (`pull_request` and similar); on any other event without one, setting it skips the run with a warning. |
-| `force` | — | `false` | Review again even if the current head was already reviewed. |
+| `force` | — | `false` | On a dispatched run, review again even if the current head was already reviewed. Ignored on other events. |
 
 Because a called workflow resolves `vars.*` against the **calling**
 repository, per-repo settings (e.g. `AI_REVIEW_LANG=ja`) need no input

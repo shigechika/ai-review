@@ -183,6 +183,9 @@ t "...comparing head and base"                  "yes" \
   "$(grep -qF '[ "$live_now" != "$HEAD_SHA $BASE_SHA" ]' /tmp/dp_run.sh && grep -qF ".head.sha + \" \" + .base.sha" /tmp/dp_run.sh && echo yes || echo no)"
 t "...and warning when the re-read fails"       "yes" \
   "$(grep -qF '::warning::could not re-read pull request #$PR after fetching its diff' /tmp/dp_run.sh && echo yes || echo no)"
+# force is honoured on dispatched runs only (ai-review R5F2).
+t "force is reset outside the dispatch path"    "yes" \
+  "$(awk '/^  if ! resolve_dispatch_pr/ {r=NR} /^if \[ "\$DISPATCHED" != 1 \]; then FORCE=false; fi$/ {f=NR} /^FORCE_SAME=0$/ {s=NR} END {print (r && f > r && s > f) ? "yes" : "no"}' /tmp/dp_run.sh)"
 t "the skip notice says how to ask again"       "yes" \
   "$(grep -qF 'dispatch the caller workflow with pr-number, and force=true' /tmp/dp_run.sh && echo yes || echo no)"
 

@@ -132,7 +132,8 @@ name: AI review
 #     max-total-file-bytes  attachment budget, changed + imported files (131072)
 #     pr-number             PR to review on workflow_dispatch; ignored when
 #                           the event carries a PR, refused on other events
-#     force                 review again even if the head was reviewed (false)
+#     force                 dispatched runs: review again even if the head
+#                           was reviewed (false); ignored on other events
 #   vars only (no input):
 #     AI_REVIEW_VERIFY_EFFORT  verifier effort (low)
 #     AI_REVIEW_DOCS_MODEL / _DOCS_EFFORT   low tier: docs-mode PRs
@@ -193,7 +194,7 @@ on:
         required: false
         default: ""
       force:
-        description: "Review again even if the current head was already reviewed (default: false)"
+        description: "On a dispatched run, review again even if the current head was already reviewed (default: false; ignored on other events)"
         type: boolean
         required: false
         default: false
@@ -400,6 +401,10 @@ jobs:
             fi
             if ! resolve_dispatch_pr "$PR_NUMBER_INPUT"; then exit 0; fi
           fi
+          # force is a manual request: honoured on dispatched runs only, so
+          # a caller passing it on pull_request keeps the documented
+          # docs-only skip and already-reviewed skip (ai-review R5F2).
+          if [ "$DISPATCHED" != 1 ]; then FORCE=false; fi
           if [ -z "$PR" ]; then
             # A caller wired this workflow to a non-pull_request event
             # without passing pr-number; there is nothing to review.
